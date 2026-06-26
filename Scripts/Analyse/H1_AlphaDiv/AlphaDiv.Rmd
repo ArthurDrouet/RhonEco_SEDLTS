@@ -1,0 +1,3941 @@
+---
+title: "Alpha Diversité"
+subtitle: "M2 RhonEco | Analyse de la diversité taxonomique et fonctionnel des communuatés de microorganismes des annexes fluviales du Rhône"
+author: "Arthur DROUET"
+date: "2026-04-17"
+output:
+  html_document:
+    toc: true
+    toc_depth: 5
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Diversité locale (α-diversité)
+
+La connectivité hydrologique est susceptible de structurer la diversité des communautés microbiennes dans les lônes du Rhône. Cette section vise à caractériser la diversité locale (α-diversité) afin de tester l’hypothèse suivante :\
+**La connectivité influence la diversité taxonomique, phylogénétique et fonctionnelle des communautés de microorganismes.**
+
+1.  Raréfaction et Normalisation
+
+2.  Courbe d'accumulation
+
+3.  Diagramme de Venn
+
+4.  Calcul des métriques
+
+5.  Diversité Taxonomique
+
+6.  Diversité Phylogénétique
+
+7.  Diversité Fonctionnels
+
+8.  Métriques résaux de coocurence
+
+9.  Lien Taxo-Phylo-Fonctio
+
+10. Conclusions
+
+## Load Package
+
+```{r}
+#install.packages("VennDiagram")
+suppressPackageStartupMessages({
+  library(vegan)
+  library(VennDiagram)
+  library(grid)
+  library(phyloseq)
+  library(picante)
+  library(ape)
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(nlme)
+  library(emmeans)
+  library(car)
+  library(broom.mixed)
+  library(phyloseq)
+  library(tibble)
+  library(vegan)
+  library(ape)
+  library(fundiversity)
+  library(readr)
+  library(future)
+  library(ppcor)
+  library(patchwork)
+  library(ggVennDiagram)
+})
+```
+
+## Load Data
+
+```{r}
+# Optional: save/load the full R session (useful as a checkpoint)
+
+#save.image(file = file.path("D:/RhonEco_MicroBiome/Scripts/Analyse/H1_AlphaDiv/AlphaDiv.RData"))
+
+load(file = file.path("D:/RhonEco_MicroBiome/Scripts/Analyse/H1_AlphaDiv/AlphaDiv.RData"))
+```
+
+## INPUT
+
+```{r}
+ps <- readRDS("D:/RhonEco_MicroBiome/Results/9_TraitPredict/Dada2_Cluster97/PS_DADA2_CWM.rds")
+# =========================================================
+# Filtrage des taxons peu abondants
+# Critère : max abondance relative >= 0.01 % dans au moins 1 sample
+# =========================================================
+
+library(phyloseq)
+
+ps <- readRDS("D:/RhonEco_MicroBiome/Results/9_TraitPredict/Dada2_Cluster97/PS_DADA2_CWM.rds")
+
+sample_data(ps)$Annee <- as.factor(sample_data(ps)$Annee)
+
+# ---------------------------------------------------------
+# 1) Extraire OTU table : samples en lignes, taxons en colonnes
+# ---------------------------------------------------------
+
+otu <- as(otu_table(ps), "matrix")
+
+if (taxa_are_rows(ps)) {
+  otu <- t(otu)
+}
+
+cat("Dimensions otu :", dim(otu), "\n")
+cat("Nombre de samples :", nrow(otu), "\n")
+cat("Nombre de taxons :", ncol(otu), "\n\n")
+
+# ---------------------------------------------------------
+# 2) Statistiques avant filtrage
+# ---------------------------------------------------------
+
+total_reads <- sum(otu, na.rm = TRUE)
+reads_par_sample <- rowSums(otu, na.rm = TRUE)
+
+cat("Nombre total de reads :", total_reads, "\n")
+cat("Reads min par sample :", min(reads_par_sample), "\n")
+cat("Reads max par sample :", max(reads_par_sample), "\n")
+cat("Reads moyen par sample :", mean(reads_par_sample), "\n")
+cat("Reads médian par sample :", median(reads_par_sample), "\n\n")
+
+# ---------------------------------------------------------
+# 3) Calcul des abondances relatives par sample
+# ---------------------------------------------------------
+
+threshold <- 0.0001  # 0.01 %
+
+otu_rel <- sweep(otu, 1, rowSums(otu), FUN = "/")
+otu_rel[is.na(otu_rel)] <- 0
+
+# Maximum d'abondance relative atteint par chaque taxon
+# Ici les taxons sont en colonnes, donc MARGIN = 2
+max_rel_abund <- apply(otu_rel, 2, max, na.rm = TRUE)
+
+cat("Longueur max_rel_abund :", length(max_rel_abund), "\n")
+cat("Nombre de taxons dans ps :", ntaxa(ps), "\n\n")
+
+# ---------------------------------------------------------
+# 4) Taxons à conserver
+# ---------------------------------------------------------
+
+keep_taxa <- max_rel_abund >= threshold
+
+cat("Longueur keep_taxa :", length(keep_taxa), "\n")
+cat("Taxons conservés :", sum(keep_taxa), "\n")
+cat("Taxons retirés :", sum(!keep_taxa), "\n\n")
+
+# Sécurité : les noms doivent correspondre aux taxa_names(ps)
+keep_taxa <- keep_taxa[taxa_names(ps)]
+
+# ---------------------------------------------------------
+# 5) Filtrage phyloseq
+# ---------------------------------------------------------
+
+ps_filt_prop <- prune_taxa(keep_taxa, ps)
+
+# ---------------------------------------------------------
+# 6) Statistiques après filtrage
+# ---------------------------------------------------------
+
+otu_filt <- as(otu_table(ps_filt_prop), "matrix")
+
+if (taxa_are_rows(ps_filt_prop)) {
+  otu_filt <- t(otu_filt)
+}
+
+reads_before <- sum(otu, na.rm = TRUE)
+reads_after  <- sum(otu_filt, na.rm = TRUE)
+
+cat("Taxa avant filtre :", ntaxa(ps), "\n")
+cat("Taxa après filtre :", ntaxa(ps_filt_prop), "\n")
+cat("Taxa retirés :", ntaxa(ps) - ntaxa(ps_filt_prop), "\n")
+cat("Pourcentage de taxons retirés :",
+    round((ntaxa(ps) - ntaxa(ps_filt_prop)) / ntaxa(ps) * 100, 2), "%\n\n")
+
+cat("Reads avant filtre :", reads_before, "\n")
+cat("Reads après filtre :", reads_after, "\n")
+cat("Reads retirés :", reads_before - reads_after, "\n")
+cat("Pourcentage de reads retirés :",
+    round((reads_before - reads_after) / reads_before * 100, 4), "%\n\n")
+
+ps_filt_prop
+
+ps <- ps_filt_prop
+```
+
+```{r}
+path_traits_otu <- "D:/RhonEco_MicroBiome/Results/9_TraitPredict/Dada2_Cluster97/DATA_TRAITS_PER_OTU.csv"
+path_traits_sample <- "D:/RhonEco_MicroBiome/Results/9_TraitPredict/Dada2_Cluster97/DATA_TRAITS_PER_SAMPLE.csv"
+
+traits_otu_raw <- read_delim(
+  file = path_traits_otu,
+  delim = ";",
+  locale = locale(decimal_mark = ","),
+  show_col_types = FALSE,
+)
+
+
+traits_sample_raw <- read_delim(
+  file = path_traits_sample,
+  delim = ";",
+  locale = locale(decimal_mark = ","),
+  show_col_types = FALSE,
+)
+
+# Diagnostic rapide
+cat("Dimensions traits_otu_raw :", dim(traits_otu_raw), "\n")
+cat("Dimensions traits_sample_raw :", dim(traits_sample_raw), "\n")
+
+```
+
+## OUTPUT
+
+```{r}
+out_dir <- "D:/RhonEco_MicroBiome/Results/11_Alpha_diversity"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+out_rar <- "D:/RhonEco_MicroBiome/Results/11_Alpha_diversity/raréfaction"
+dir.create(out_rar, recursive = TRUE, showWarnings = FALSE)
+
+out_acc <- "D:/RhonEco_MicroBiome/Results/11_Alpha_diversity/accumulation"
+dir.create(out_acc, recursive = TRUE, showWarnings = FALSE)
+
+out_ven <- "D:/RhonEco_MicroBiome/Results/11_Alpha_diversity/venn"
+dir.create(out_ven, recursive = TRUE, showWarnings = FALSE)
+
+out_ind <- "D:/RhonEco_MicroBiome/Results/11_Alpha_diversity/indice"
+dir.create(out_ind, recursive = TRUE, showWarnings = FALSE)
+
+out_lin <- "D:/RhonEco_MicroBiome/Results/11_Alpha_diversity/lien"
+dir.create(out_lin, recursive = TRUE, showWarnings = FALSE)
+```
+
+## 1. Raréfaction
+
+```{r}
+# Extraire la table d'abondance
+otu <- as(otu_table(ps), "matrix")
+if (taxa_are_rows(ps)) {
+  otu <- t(otu)
+}
+
+# Nombre total de reads par échantillon
+reads_df <- data.frame(
+  Sample_ID = rownames(otu),
+  Reads = rowSums(otu),
+  row.names = NULL
+)
+
+# Métadonnées
+meta <- data.frame(sample_data(ps))
+meta$Sample_ID <- rownames(meta)
+
+# Fusion
+reads_df <- left_join(reads_df, meta, by = "Sample_ID") %>%
+  mutate(
+    Secteur = factor(Secteur),
+    Typologie = factor(Typologie),
+    Secteur_Typologie = interaction(Secteur, Typologie, sep = " | ", drop = TRUE)
+  ) %>%
+  arrange(Reads) %>%
+  mutate(Sample_ID = factor(Sample_ID, levels = Sample_ID))
+
+#reads_df$Reads
+
+# Figure
+p_reads <- ggplot(reads_df, aes(x = Sample_ID, y = Reads, fill = Secteur_Typologie)) +
+  geom_col(width = 0.95) +
+  geom_hline(yintercept = 8180, color = "red") +
+  labs(
+    title = "Profondeur de séquençage par échantillon",
+    x = "Échantillons (triés par nombre de reads croissant)",
+    y = "Nombre de reads",
+    fill = "Secteur | Typologie"
+  ) +
+  theme_classic(base_size = 13) +
+  theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    legend.position = "right"
+  )
+
+p_reads
+
+# Raréfaction
+
+set.seed(123)
+ps_rare <- rarefy_even_depth(
+  ps,
+  sample.size = 8180,
+  rngseed = 123,
+  replace = FALSE,
+  verbose = TRUE
+)
+
+cat("Nombre d'échantillons avant raréfaction :", nsamples(ps), "\n")
+cat("Nombre d'échantillons après raréfaction :", nsamples(ps_rare), "\n")
+cat("Échantillons perdus :\n")
+print(setdiff(sample_names(ps), sample_names(ps_rare)))
+ntaxa(ps_rare)
+ntaxa(ps)
+
+
+# Filtrage de ps_rare : année 2025 sans Pierre-Bénite
+
+ps_rare_filt <- subset_samples(
+  ps,
+  as.character(Annee) == "2025" &
+    Secteur != "Pierre-Bénite"
+)
+
+# Supprimer les taxons absents après filtrage
+ps_rare_filt <- prune_taxa(taxa_sums(ps_rare_filt) > 0, ps_rare_filt)
+
+# Vérification rapide
+ps_rare_filt
+sample_data(ps_rare_filt) %>%
+  data.frame() %>%
+  count(Annee, Secteur)
+ntaxa(ps_rare_filt)
+ps_rare <- ps_rare_filt
+```
+
+## 2. Courbe d'accumulation
+
+```{r}
+# Préparer matrice présence/absence
+
+otu_rare <- as(otu_table(ps_rare), "matrix")
+if (taxa_are_rows(ps_rare)) {
+  otu_rare <- t(otu_rare)
+}
+
+# présence / absence
+otu_pa <- ifelse(otu_rare > 0, 1, 0)
+
+meta_rare <- data.frame(sample_data(ps_rare), check.names = FALSE)
+meta_rare$Sample_ID <- rownames(meta_rare)
+
+# garder le même ordre
+meta_rare <- meta_rare[match(rownames(otu_pa), meta_rare$Sample_ID), , drop = FALSE]
+
+# vérifier
+stopifnot(all(rownames(otu_pa) == meta_rare$Sample_ID))
+
+```
+
+#### Par typologie
+
+```{r}
+
+# 4) Courbes d'accumulation par typologie
+
+typologies <- sort(unique(meta_rare$Typologie))
+
+accum_list <- list()
+accum_df_list <- list()
+
+for (typo in typologies) {
+  
+  idx <- meta_rare$Typologie == typo
+  mat_typo <- otu_pa[idx, , drop = FALSE]
+  
+  # retirer les taxons absents de tous les échantillons du groupe
+  mat_typo <- mat_typo[, colSums(mat_typo) > 0, drop = FALSE]
+  
+  # specaccum attend une matrice sites x taxons
+  acc <- specaccum(mat_typo, method = "random", permutations = 999)
+  accum_list[[typo]] <- acc
+  
+  accum_df_list[[typo]] <- data.frame(
+    Sites = acc$sites,
+    Richesse = acc$richness,
+    SD = acc$sd,
+    Typologie = typo
+  )
+}
+
+accum_df <- bind_rows(accum_df_list)
+
+# =========================================================
+# 5) Plot des courbes d'accumulation
+# =========================================================
+p_accum <- ggplot(accum_df, aes(x = Sites, y = Richesse, color = Typologie, fill = Typologie)) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = Richesse - SD, ymax = Richesse + SD), alpha = 0.2, color = NA) +
+  theme_classic(base_size = 13) +
+  labs(
+    title = "Courbes d'accumulation taxonomique par typologie",
+    x = "Nombre d'échantillons",
+    y = "Richesse cumulée en taxons",
+    color = "Typologie",
+    fill = "Typologie"  
+  )
+
+print(p_accum)
+
+# =========================================================
+# Sauvegarde
+# =========================================================
+
+ggsave(
+  filename = file.path(out_acc, "Courbes_accumulation_typologie.pdf"),
+  plot = p_accum,
+  width = 8,
+  height = 6
+)
+```
+
+#### Par Secteur
+
+```{r}
+meta_rare$Grand_Secteur <- dplyr::case_when(
+  meta_rare$Secteur %in% c("Brégnier-Cordon") ~ "Haut Rhône",
+  meta_rare$Secteur %in% c("Pierre-Bénite", "Péage-de-Roussillon") ~ "Rhône médian",
+  meta_rare$Secteur %in% c("Donzere-Mondragon") ~ "Bas Rhône",
+  TRUE ~ NA_character_
+)
+
+meta_rare$Grand_Secteur <- factor(meta_rare$Grand_Secteur)
+
+secteurs <- sort(unique(meta_rare$Grand_Secteur))
+
+accum_sect_list <- list()
+accum_sect_df_list <- list()
+
+for (sec in secteurs) {
+  
+  idx <- meta_rare$Grand_Secteur == sec
+  mat_sec <- otu_pa[idx, , drop = FALSE]
+  
+  mat_sec <- mat_sec[, colSums(mat_sec) > 0, drop = FALSE]
+  
+  acc <- specaccum(mat_sec, method = "random", permutations = 999)
+  
+  accum_sect_df_list[[sec]] <- data.frame(
+    Sites = acc$sites,
+    Richesse = acc$richness,
+    SD = acc$sd,
+    Grand_Secteur = sec
+  )
+}
+
+accum_sect_df <- bind_rows(accum_sect_df_list)
+
+p_accum_sect <- ggplot(accum_sect_df,
+                       aes(x = Sites, y = Richesse,
+                           color = Grand_Secteur, fill = Grand_Secteur)) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = Richesse - SD, ymax = Richesse + SD),
+              alpha = 0.2, color = NA) +
+  theme_classic() +
+  labs(
+    title = "Courbes d'accumulation par Grand Secteur",
+    x = "Nombre d'échantillons",
+    y = "Richesse cumulée"
+  )
+
+print(p_accum_sect)
+
+table(meta_rare$Secteur, meta_rare$Grand_Secteur, useNA = "ifany")
+
+
+ggsave(
+  filename = file.path(out_acc, "Courbes_accumulation_secteur.png"),
+  plot = p_accum_sect,
+  width = 8,
+  height = 6
+)
+```
+
+#### Par Année
+
+```{r}
+annee <- sort(unique(meta_rare$Annee))
+
+accum_list <- list()
+accum_df_list <- list()
+
+for (an in annee) {
+  
+  idx <- meta_rare$Annee == an
+  mat_an <- otu_pa[idx, , drop = FALSE]
+  
+  # retirer les taxons absents de tous les échantillons du groupe
+  mat_an <- mat_an[, colSums(mat_an) > 0, drop = FALSE]
+  
+  # specaccum attend une matrice sites x taxons
+  acc <- specaccum(mat_an, method = "random", permutations = 999)
+  accum_list[[an]] <- acc
+  
+  accum_df_list[[an]] <- data.frame(
+  Sites = acc$sites,
+  Richesse = acc$richness,
+  SD = acc$sd,
+  Annee = as.character(an)
+)
+}
+
+accum_df <- bind_rows(accum_df_list)
+
+
+# 5) Plot des courbes d'accumulation
+
+p_annee <- ggplot(accum_df, aes(x = Sites, y = Richesse, color = Annee, fill = Annee)) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = Richesse - SD, ymax = Richesse + SD), alpha = 0.2, color = NA) +
+  theme_classic(base_size = 13) +
+  labs(
+    title = "Courbes d'accumulation taxonomique par annee",
+    x = "Nombre d'échantillons",
+    y = "Richesse cumulée en taxons",
+    color = "Annee",
+    fill = "Annee"  
+  )
+
+print(p_annee)
+
+ggsave(
+  filename = file.path(out_acc, "Courbes_accumulation_annee.png"),
+  plot = p_annee,
+  width = 8,
+  height = 6
+)
+```
+
+#### Panel (Secteur \| Typologie)
+
+```{r}
+# ---------------------------------------------------------
+# Retirer Pierre-Bénite
+# ---------------------------------------------------------
+
+keep_samples <- meta_rare$Secteur != "Pierre-Bénite" &
+  as.character(meta_rare$Annee) == "2025"
+
+meta_rare_filt <- meta_rare[keep_samples, , drop = FALSE]
+otu_pa_filt    <- otu_pa[keep_samples, , drop = FALSE]
+
+ordre_secteurs <- c("Haut Rhône", "Rhône médian", "Bas Rhône")
+
+meta_rare_filt$Grand_Secteur <- factor(
+  meta_rare_filt$Grand_Secteur, 
+  levels = ordre_secteurs
+)
+# ------------------------------------------------
+
+# Vérification
+table(meta_rare_filt$Typologie, meta_rare_filt$Grand_Secteur, useNA = "ifany")
+accum_panel_list <- list()
+
+# On récupère les niveaux dans le bon ordre (droplevels supprime les niveaux vides au cas où)
+secteurs_filt <- levels(droplevels(meta_rare_filt$Grand_Secteur))
+typologies_filt <- sort(unique(meta_rare_filt$Typologie))
+
+for (sec in secteurs_filt) {
+  
+  for (typo in typologies_filt) {
+    
+    idx <- meta_rare_filt$Grand_Secteur == sec &
+      meta_rare_filt$Typologie == typo
+    
+    # Gestion des NA pour éviter les erreurs d'indexation
+    idx[is.na(idx)] <- FALSE
+    
+    if (sum(idx) < 2) next
+    
+    mat <- otu_pa_filt[idx, , drop = FALSE]
+    mat <- mat[, colSums(mat) > 0, drop = FALSE]
+    
+    acc <- specaccum(mat, method = "random", permutations = 999)
+    
+    accum_panel_list[[paste(sec, typo)]] <- data.frame(
+      Sites = acc$sites,
+      Richesse = acc$richness,
+      SD = acc$sd,
+      Typologie = typo,
+      Grand_Secteur = sec
+    )
+  }
+}
+
+accum_panel_df <- bind_rows(accum_panel_list)
+
+# S'assurer que le factor est aussi appliqué au tableau final
+accum_panel_df$Grand_Secteur <- factor(accum_panel_df$Grand_Secteur, levels = ordre_secteurs)
+
+# Assurez-vous d'avoir chargé la librairie (bien que les échelles viridis 
+# soient maintenant incluses nativement dans les versions récentes de ggplot2)
+# library(viridis) ou library(ggplot2)
+
+p_panel <- ggplot(
+  accum_panel_df,
+  aes(
+    x = Sites,
+    y = Richesse,
+    color = Typologie,
+    fill = Typologie
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = Richesse - SD, ymax = Richesse + SD),
+    alpha = 0.4,
+    color = NA
+  ) +
+  facet_wrap(~ Grand_Secteur, scales = "fixed") +
+  
+  # --- NOUVEAUTÉ : Ajout de la palette Viridis ---
+  scale_color_viridis_d(option = "viridis") + 
+  scale_fill_viridis_d(option = "viridis") +
+  # -----------------------------------------------
+
+  theme_classic(base_size = 13) +
+  labs(
+    title = "Courbes d’accumulation par typologie de lône",
+    subtitle = "Par typologie dans chaque secteur",
+    x = "Nombre d'échantillons",
+    y = "Richesse cumulée"
+  )
+
+print(p_panel)
+
+ggsave(
+  filename = file.path(out_acc, "Courbes_accumulation_panel_sans_PierreBenite_2025.png"),
+  plot = p_panel,
+  width = 8,
+  height = 5,
+  dpi = 300,
+  bg = "white"
+)
+```
+
+## 3. Diagramme de Venn
+
+```{r}
+#fonction
+subset_equal_samples <- function(meta, group_var) {
+  
+  # nombre minimal d'échantillons par groupe
+  n_min <- meta %>%
+    count(.data[[group_var]]) %>%
+    pull(n) %>%
+    min()
+  
+  cat("Nombre d'échantillons retenu par groupe :", n_min, "\n")
+  
+  # tirage aléatoire équilibré
+  meta_sub <- meta %>%
+    group_by(.data[[group_var]]) %>%
+    slice_sample(n = n_min) %>%
+    ungroup()
+  
+  return(meta_sub)
+}
+
+build_venn <- function(meta_sub, otu_pa, group_var) {
+  
+  groups <- unique(meta_sub[[group_var]])
+  
+  venn_list <- list()
+  
+  for (g in groups) {
+    
+    samples <- meta_sub$Sample_ID[meta_sub[[group_var]] == g]
+    
+    mat <- otu_pa[samples, , drop = FALSE]
+    
+    taxa_present <- colnames(mat)[colSums(mat) > 0]
+    
+    venn_list[[g]] <- taxa_present
+  }
+  
+  return(venn_list)
+}
+```
+
+#### Par typologie
+
+```{r}
+meta_typo <- subset_equal_samples(meta_rare, "Typologie")
+
+venn_typo <- build_venn(meta_typo, otu_pa, "Typologie")
+
+p_venn_typo <- ggVennDiagram(venn_typo) +
+  ggtitle("Partage des ASV entre typologies (échantillons équilibrés)")
+
+print(p_venn_typo)
+
+ggsave(
+  filename = file.path(out_ven, "Venn_typo.png"),
+  plot = p_venn_typo,
+  width = 8,
+  height = 6
+)
+```
+
+#### Par Secteur
+
+```{r}
+meta_sec <- subset_equal_samples(meta_rare, "Grand_Secteur")
+
+venn_sec <- build_venn(meta_sec, otu_pa, "Grand_Secteur")
+
+p_venn_sec <- ggVennDiagram(venn_sec) +
+  ggtitle("Partage des ASV entre Grand_Secteur (échantillons équilibrés)")
+
+print(p_venn_sec)
+
+
+ggsave(
+  filename = file.path(out_ven, "Venn_secteur.png"),
+  plot = p_venn_sec,
+  width = 8,
+  height = 6
+)
+```
+
+#### Par Annee
+
+```{r}
+meta_an <- subset_equal_samples(meta_rare, "Annee")
+
+venn_an <- build_venn(meta_an, otu_pa, "Annee")
+
+p_venn_an <- ggVennDiagram(venn_an) +
+  ggtitle("Partage des ASV entre Annee (échantillons équilibrés)")
+
+print(p_venn_an)
+
+ggsave(
+  filename = file.path(out_ven, "Venn_annee.png"),
+  plot = p_venn_an,
+  width = 8,
+  height = 6
+)
+```
+
+#### Panel (Secteur \| Annee)
+
+```{r}
+plots_list <- list()
+
+for (sec in unique(meta_rare$Grand_Secteur)) {
+  
+  meta_sec <- meta_rare %>%
+    filter(Grand_Secteur == sec)
+  
+  # équilibrage DANS chaque secteur
+  meta_sub <- subset_equal_samples(meta_sec, "Annee")
+  
+  venn_list <- build_venn(meta_sub, otu_pa, "Annee")
+  
+  p <- ggVennDiagram(venn_list) +
+    ggtitle(paste("Annee -", sec))
+  
+  plots_list[[sec]] <- p
+}
+
+# panel final
+p_panel_venn <- wrap_plots(plots_list)
+
+print(p_panel_venn)
+
+ggsave(
+  filename = file.path(out_ven, "Venn_panel.png"),
+  plot = p_panel_venn,
+  width = 8,
+  height = 6
+)
+```
+
+#### Panel (Secteur \| Typo)
+
+```{r}
+plots_list <- list()
+
+for (sec in unique(meta_rare$Grand_Secteur)) {
+  
+  meta_sec <- meta_rare %>%
+    filter(Grand_Secteur == sec)
+  
+  # équilibrage DANS chaque secteur
+  meta_sub <- subset_equal_samples(meta_sec, "Typologie")
+  
+  venn_list <- build_venn(meta_sub, otu_pa, "Typologie")
+  
+  p <- ggVennDiagram(venn_list) +
+    ggtitle(paste("Typologie -", sec))
+  
+  plots_list[[sec]] <- p
+}
+
+# panel final
+p_panel_venn <- wrap_plots(plots_list)
+
+print(p_panel_venn)
+
+ggsave(
+  filename = file.path(out_ven, "Venn_panel.png"),
+  plot = p_panel_venn,
+  width = 8,
+  height = 6
+)
+```
+
+## 4. Calcul des métriques
+
+```{r}
+# =========================================================
+# ALPHA DIVERSITE GLOBALE
+# 1) Taxonomique
+# 2) Phylogénétique
+# 3) Fonctionnelle
+# Objectif : construire une table unique par sample
+# =========================================================
+
+# Objet phyloseq utilisé pour TOUTES les métriques
+# -> ici on travaille sur ps_rare pour être cohérent entre taxo/phylo/fonctio
+ps_alpha <- ps_rare
+
+
+cat("Nombre de samples :", nsamples(ps_alpha), "\n")
+cat("Nombre de taxa :", ntaxa(ps_alpha), "\n")
+cat("Arbre présent :", !is.null(phy_tree(ps_alpha, errorIfNULL = FALSE)), "\n")
+cat("Tax_table présente :", !is.null(tax_table(ps_alpha, errorIfNULL = FALSE)), "\n")
+
+
+# EXTRAIRE MATRICE D'ABONDANCE
+otu <- as(otu_table(ps_alpha), "matrix")
+
+if (taxa_are_rows(ps_alpha)) {
+  otu <- t(otu)
+}
+cat("Dimensions matrice otu (samples x taxa) :", dim(otu), "\n")
+
+
+
+# PARTIE 1. DIVERSITE TAXONOMIQUE
+
+# 1.1 Richesse ASV
+
+rich_asv <- rowSums(otu > 0, na.rm = TRUE)
+
+# 1.2 Richesse Genre
+
+if ("Genus" %in% colnames(tax_table(ps_alpha))) {
+  ps_genus <- tax_glom(ps_alpha, taxrank = "Genus", NArm = FALSE)
+  otu_genus <- as(otu_table(ps_genus), "matrix")
+  if (taxa_are_rows(ps_genus)) otu_genus <- t(otu_genus)
+  richness_genus <- rowSums(otu_genus > 0, na.rm = TRUE)
+} else {
+  warning("Le rang 'Genus' n'est pas présent dans tax_table(ps_alpha).")
+  richness_genus <- rep(NA, nsamples(ps_alpha))
+  names(richness_genus) <- sample_names(ps_alpha)
+}
+
+# 1.3 Richesse Famille
+
+if ("Family" %in% colnames(tax_table(ps_alpha))) {
+  ps_family <- tax_glom(ps_alpha, taxrank = "Family", NArm = FALSE)
+  otu_family <- as(otu_table(ps_family), "matrix")
+  if (taxa_are_rows(ps_family)) otu_family <- t(otu_family)
+  richness_family <- rowSums(otu_family > 0, na.rm = TRUE)
+} else {
+  warning("Le rang 'Family' n'est pas présent dans tax_table(ps_alpha).")
+  richness_family <- rep(NA, nsamples(ps_alpha))
+  names(richness_family) <- sample_names(ps_alpha)
+}
+
+# 1.4 Métriques alpha taxonomiques classiques
+
+alpha_tax <- estimate_richness(
+  ps_alpha,
+  measures = c("Observed", "Shannon", "Simpson", "Chao1")
+)
+
+alpha_tax$Pielou <- with(
+  alpha_tax,
+  ifelse(Observed > 1, Shannon / log(Observed), NA)
+)
+
+alpha_tax$Shannon_Exp <- exp(alpha_tax$Shannon)
+
+
+alpha_tax_df <- data.frame(
+  Sample_ID        = rownames(otu),
+  Richesse_ASV     = rich_asv,
+  Richesse_Genre   = richness_genus[rownames(otu)],
+  Richesse_Famille = richness_family[rownames(otu)],
+  Observed         = alpha_tax[rownames(otu), "Observed"],
+  Shannon          = alpha_tax[rownames(otu), "Shannon"],
+  Simpson          = alpha_tax[rownames(otu), "Simpson"],
+  Chao1            = alpha_tax[rownames(otu), "Chao1"],
+  Pielou           = alpha_tax[rownames(otu), "Pielou"],
+  Shannon_Exp      = alpha_tax[rownames(otu), "Shannon_Exp"],
+  row.names        = NULL,
+  check.names      = FALSE
+)
+
+# PARTIE 2. DIVERSITE PHYLOGENETIQUE
+
+tree <- phy_tree(ps_alpha)
+
+if (is.null(tree)) {
+  stop("Aucun arbre phylogénétique n'est présent dans ps_alpha.")
+}
+
+# 2.1 Faith's PD
+
+pd_res <- picante::pd(otu, tree, include.root = TRUE)
+
+
+# 2.2 Distances phylogénétiques entre tips
+
+phylo_dist <- cophenetic(tree)
+
+common_taxa_phylo <- intersect(colnames(otu), colnames(phylo_dist))
+
+cat("Taxa communs entre matrice otu et arbre :", length(common_taxa_phylo), "\n")
+
+otu_phylo <- otu[, common_taxa_phylo, drop = FALSE]
+phylo_dist2 <- phylo_dist[common_taxa_phylo, common_taxa_phylo, drop = FALSE]
+
+stopifnot(identical(colnames(otu_phylo), colnames(phylo_dist2)))
+
+
+# 2.3 MPD
+
+mpd_res <- picante::mpd(
+  samp = otu_phylo,
+  dis = phylo_dist2,
+  abundance.weighted = TRUE
+)
+names(mpd_res) <- rownames(otu_phylo)
+
+
+# 2.4 MNTD
+
+mntd_res <- picante::mntd(
+  samp = otu_phylo,
+  dis = phylo_dist2,
+  abundance.weighted = TRUE
+)
+names(mntd_res) <- rownames(otu_phylo)
+
+
+alpha_phylo_df <- data.frame(
+  Sample_ID = rownames(otu),
+  Faith_PD  = pd_res[rownames(otu), "PD"],
+  MPD       = mpd_res[rownames(otu)],
+  MNTD      = mntd_res[rownames(otu)],
+  row.names = NULL,
+  check.names = FALSE
+)
+
+
+# # # 2.5 Modèles nuls phylogénétiques
+# # # SES.PD / SES.MPD / SES.MNTD
+# 
+# library(picante)
+# library(ape)
+# 
+# set.seed(123)
+# 
+# # Arbre synchronisé avec la table communauté
+# tree_phylo <- ape::keep.tip(tree, common_taxa_phylo)
+# 
+# otu_phylo <- otu[, tree_phylo$tip.label, drop = FALSE]
+# 
+# # Vérifications
+# stopifnot(all(colnames(otu_phylo) %in% tree_phylo$tip.label))
+# stopifnot(identical(colnames(otu_phylo), tree_phylo$tip.label))
+# 
+# # Distance phylogénétique synchronisée
+# phylo_dist2 <- cophenetic(tree_phylo)
+# phylo_dist2 <- phylo_dist2[colnames(otu_phylo), colnames(otu_phylo)]
+# 
+# stopifnot(identical(colnames(otu_phylo), rownames(phylo_dist2)))
+# stopifnot(identical(colnames(otu_phylo), colnames(phylo_dist2)))
+# 
+# # Nombre de permutations
+# n_runs <- 999
+# 
+# # SES Faith's PD
+# ses_pd_res <- picante::ses.pd(
+#   samp = otu_phylo,
+#   tree = tree_phylo,
+#   null.model = "taxa.labels",
+#   runs = n_runs,
+#   include.root = TRUE
+# )
+# 
+# # SES MPD
+# ses_mpd_res <- picante::ses.mpd(
+#   samp = otu_phylo,
+#   dis = phylo_dist2,
+#   null.model = "taxa.labels",
+#   abundance.weighted = TRUE,
+#   runs = n_runs
+# )
+# 
+# # SES MNTD
+# ses_mntd_res <- picante::ses.mntd(
+#   samp = otu_phylo,
+#   dis = phylo_dist2,
+#   null.model = "taxa.labels",
+#   abundance.weighted = TRUE,
+#   runs = n_runs
+# )
+# 
+# # Table SES phylogénétique
+# phylo_ses_df <- data.frame(
+#   Sample_ID = rownames(otu_phylo),
+#   
+#   SES_PD   = ses_pd_res$pd.obs.z,
+#   SES_MPD  = ses_mpd_res$mpd.obs.z,
+#   SES_MNTD = ses_mntd_res$mntd.obs.z,
+#   
+#   p_PD     = ses_pd_res$pd.obs.p,
+#   p_MPD    = ses_mpd_res$mpd.obs.p,
+#   p_MNTD   = ses_mntd_res$mntd.obs.p,
+#   
+#   row.names = NULL,
+#   check.names = FALSE
+# )
+# 
+# # Ajout à alpha_phylo_df
+# alpha_phylo_df <- alpha_phylo_df %>%
+#   dplyr::left_join(phylo_ses_df, by = "Sample_ID")
+# 
+# head(alpha_phylo_df)
+
+# =========================================================
+# 2.5 SES phylogénétiques avec PhyloMeasures
+# SES.PD / SES.MPD / SES.MNTD sans permutations
+# =========================================================
+
+# PhyloMeasures pour calculer efficacement les SES de diversité phylogénétique
+#install.packages("remotes")
+#remotes::install_github("cran/PhyloMeasures")
+library(PhyloMeasures)
+library(PhyloMeasures)
+library(ape)
+library(dplyr)
+
+# =========================================================
+# Garder uniquement les taxa avec information Kingdom
+# =========================================================
+
+tax <- as.data.frame(tax_table(ps_alpha))
+
+tax_keep <- rownames(tax)[
+  !is.na(tax$Kingdom) &
+    tax$Kingdom != "" &
+    tax$Kingdom != "NA"
+]
+
+cat("Taxa avec Kingdom renseigné :", length(tax_keep), "\n")
+
+# =========================================================
+# Synchronisation arbre / matrice communauté
+# =========================================================
+
+common_taxa_phylo <- intersect(
+  common_taxa_phylo,
+  tax_keep
+)
+
+tree_phylo <- ape::keep.tip(tree, common_taxa_phylo)
+
+otu_phylo <- otu[, tree_phylo$tip.label, drop = FALSE]
+
+# =========================================================
+# Présence / absence
+# =========================================================
+
+otu_pa_phylo <- ifelse(otu_phylo > 0, 1, 0)
+
+# =========================================================
+# Vérifications
+# =========================================================
+
+stopifnot(
+  identical(colnames(otu_pa_phylo), tree_phylo$tip.label)
+)
+
+stopifnot(
+  all(rowSums(otu_pa_phylo) > 1)
+)
+
+# =========================================================
+# PD brut
+# =========================================================
+
+pd_pm <- PhyloMeasures::pd.query(
+  tree = tree_phylo,
+  matrix = otu_pa_phylo,
+  standardize = FALSE
+)
+
+# =========================================================
+# SES PD
+# =========================================================
+
+ses_pd_pm <- PhyloMeasures::pd.query(
+  tree = tree_phylo,
+  matrix = otu_pa_phylo,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# MPD brut
+# =========================================================
+
+mpd_pm <- PhyloMeasures::mpd.query(
+  tree = tree_phylo,
+  matrix = otu_pa_phylo,
+  standardize = FALSE
+)
+
+# =========================================================
+# SES MPD
+# =========================================================
+
+ses_mpd_pm <- PhyloMeasures::mpd.query(
+  tree = tree_phylo,
+  matrix = otu_pa_phylo,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# MNTD brut
+# =========================================================
+
+mntd_pm <- PhyloMeasures::mntd.query(
+  tree = tree_phylo,
+  matrix = otu_pa_phylo,
+  standardize = FALSE
+)
+
+# =========================================================
+# SES MNTD
+# =========================================================
+
+ses_mntd_pm <- PhyloMeasures::mntd.query(
+  tree = tree_phylo,
+  matrix = otu_pa_phylo,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# Table finale
+# =========================================================
+
+phylo_PM_df <- data.frame(
+  
+  Sample_ID = rownames(otu_pa_phylo),
+  
+  PD_PM        = as.numeric(pd_pm),
+  MPD_PM       = as.numeric(mpd_pm),
+  MNTD_PM      = as.numeric(mntd_pm),
+  
+  SES_PD_PM    = as.numeric(ses_pd_pm),
+  SES_MPD_PM   = as.numeric(ses_mpd_pm),
+  SES_MNTD_PM  = as.numeric(ses_mntd_pm),
+  
+  row.names = NULL,
+  check.names = FALSE
+)
+
+head(phylo_PM_df)
+
+# =========================================================
+# TABLE PHYLOGENETIQUE - BACTERIES UNIQUEMENT
+# Recalcul :
+# PD / MPD / MNTD
+# SES_PD / SES_MPD / SES_MNTD
+# =========================================================
+
+library(phyloseq)
+library(ape)
+library(PhyloMeasures)
+library(dplyr)
+
+# =========================================================
+# 1. Filtrer uniquement les bactéries
+# =========================================================
+
+ps_bact <- subset_taxa(ps_alpha, Kingdom == "Bacteria")
+
+# retirer taxa absents
+ps_bact <- prune_taxa(taxa_sums(ps_bact) > 0, ps_bact)
+
+cat("Nombre de taxa bactéries :", ntaxa(ps_bact), "\n")
+cat("Nombre de samples :", nsamples(ps_bact), "\n")
+
+# =========================================================
+# 2. Matrice communauté
+# =========================================================
+
+otu_bact <- as(otu_table(ps_bact), "matrix")
+
+if (taxa_are_rows(ps_bact)) {
+  otu_bact <- t(otu_bact)
+}
+
+# présence / absence
+otu_pa_bact <- ifelse(otu_bact > 0, 1, 0)
+
+# =========================================================
+# 3. Arbre phylogénétique
+# =========================================================
+
+tree_bact <- phy_tree(ps_bact)
+
+# synchronisation arbre / matrice
+common_taxa_bact <- intersect(
+  colnames(otu_pa_bact),
+  tree_bact$tip.label
+)
+
+tree_bact <- ape::keep.tip(tree_bact, common_taxa_bact)
+
+otu_pa_bact <- otu_pa_bact[
+  ,
+  tree_bact$tip.label,
+  drop = FALSE
+]
+
+# vérifications
+stopifnot(
+  identical(colnames(otu_pa_bact), tree_bact$tip.label)
+)
+
+# =========================================================
+# 4. PD brut
+# =========================================================
+
+pd_bact <- PhyloMeasures::pd.query(
+  tree = tree_bact,
+  matrix = otu_pa_bact,
+  standardize = FALSE
+)
+
+# =========================================================
+# 5. MPD brut
+# =========================================================
+
+mpd_bact <- PhyloMeasures::mpd.query(
+  tree = tree_bact,
+  matrix = otu_pa_bact,
+  standardize = FALSE
+)
+
+# =========================================================
+# 6. MNTD brut
+# =========================================================
+
+mntd_bact <- PhyloMeasures::mntd.query(
+  tree = tree_bact,
+  matrix = otu_pa_bact,
+  standardize = FALSE
+)
+
+# =========================================================
+# 7. SES_PD
+# =========================================================
+
+ses_pd_bact <- PhyloMeasures::pd.query(
+  tree = tree_bact,
+  matrix = otu_pa_bact,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# 8. SES_MPD
+# =========================================================
+
+ses_mpd_bact <- PhyloMeasures::mpd.query(
+  tree = tree_bact,
+  matrix = otu_pa_bact,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# 9. SES_MNTD
+# =========================================================
+
+ses_mntd_bact <- PhyloMeasures::mntd.query(
+  tree = tree_bact,
+  matrix = otu_pa_bact,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# 10. Table finale
+# =========================================================
+
+alpha_phylo_bact_df <- data.frame(
+  
+  Sample_ID = rownames(otu_pa_bact),
+  
+  PD_BACT       = as.numeric(pd_bact),
+  MPD_BACT      = as.numeric(mpd_bact),
+  MNTD_BACT     = as.numeric(mntd_bact),
+  
+  SES_PD_BACT   = as.numeric(ses_pd_bact),
+  SES_MPD_BACT  = as.numeric(ses_mpd_bact),
+  SES_MNTD_BACT = as.numeric(ses_mntd_bact),
+  
+  row.names = NULL,
+  check.names = FALSE
+)
+
+# =========================================================
+# 11. Vérifications
+# =========================================================
+
+head(alpha_phylo_bact_df)
+
+summary(alpha_phylo_bact_df$SES_PD_BACT)
+summary(alpha_phylo_bact_df$SES_MPD_BACT)
+summary(alpha_phylo_bact_df$SES_MNTD_BACT)
+
+# =========================================================
+# TABLE PHYLOGENETIQUE - ARCHEES UNIQUEMENT
+# Recalcul :
+# PD / MPD / MNTD
+# SES_PD / SES_MPD / SES_MNTD
+# =========================================================
+
+library(phyloseq)
+library(ape)
+library(PhyloMeasures)
+library(dplyr)
+
+# =========================================================
+# 1. Filtrer uniquement les Archées
+# =========================================================
+
+ps_arch <- subset_taxa(ps_alpha, Kingdom == "Archaea")
+
+# retirer taxa absents
+ps_arch <- prune_taxa(taxa_sums(ps_arch) > 0, ps_arch)
+
+cat("Nombre de taxa archées :", ntaxa(ps_arch), "\n")
+cat("Nombre de samples :", nsamples(ps_arch), "\n")
+
+# =========================================================
+# 2. Matrice communauté
+# =========================================================
+
+otu_arch <- as(otu_table(ps_arch), "matrix")
+
+if (taxa_are_rows(ps_arch)) {
+  otu_arch <- t(otu_arch)
+}
+
+# présence / absence
+otu_pa_arch <- ifelse(otu_arch > 0, 1, 0)
+
+# Retirer les samples avec moins de 2 Archées
+# nécessaire pour MPD/MNTD
+otu_pa_arch <- otu_pa_arch[rowSums(otu_pa_arch) > 1, , drop = FALSE]
+
+cat("Samples avec au moins 2 archées :", nrow(otu_pa_arch), "\n")
+
+# =========================================================
+# 3. Arbre phylogénétique
+# =========================================================
+
+tree_arch <- phy_tree(ps_arch)
+
+common_taxa_arch <- intersect(
+  colnames(otu_pa_arch),
+  tree_arch$tip.label
+)
+
+tree_arch <- ape::keep.tip(tree_arch, common_taxa_arch)
+
+otu_pa_arch <- otu_pa_arch[
+  ,
+  tree_arch$tip.label,
+  drop = FALSE
+]
+
+stopifnot(
+  identical(colnames(otu_pa_arch), tree_arch$tip.label)
+)
+
+# =========================================================
+# 4. Métriques brutes
+# =========================================================
+
+pd_arch <- PhyloMeasures::pd.query(
+  tree = tree_arch,
+  matrix = otu_pa_arch,
+  standardize = FALSE
+)
+
+mpd_arch <- PhyloMeasures::mpd.query(
+  tree = tree_arch,
+  matrix = otu_pa_arch,
+  standardize = FALSE
+)
+
+mntd_arch <- PhyloMeasures::mntd.query(
+  tree = tree_arch,
+  matrix = otu_pa_arch,
+  standardize = FALSE
+)
+
+# =========================================================
+# 5. SES
+# =========================================================
+
+ses_pd_arch <- PhyloMeasures::pd.query(
+  tree = tree_arch,
+  matrix = otu_pa_arch,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+ses_mpd_arch <- PhyloMeasures::mpd.query(
+  tree = tree_arch,
+  matrix = otu_pa_arch,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+ses_mntd_arch <- PhyloMeasures::mntd.query(
+  tree = tree_arch,
+  matrix = otu_pa_arch,
+  standardize = TRUE,
+  null.model = "uniform"
+)
+
+# =========================================================
+# 6. Table finale
+# =========================================================
+
+alpha_phylo_arch_df <- data.frame(
+  Sample_ID = rownames(otu_pa_arch),
+  
+  PD_ARCH       = as.numeric(pd_arch),
+  MPD_ARCH      = as.numeric(mpd_arch),
+  MNTD_ARCH     = as.numeric(mntd_arch),
+  
+  SES_PD_ARCH   = as.numeric(ses_pd_arch),
+  SES_MPD_ARCH  = as.numeric(ses_mpd_arch),
+  SES_MNTD_ARCH = as.numeric(ses_mntd_arch),
+  
+  row.names = NULL,
+  check.names = FALSE
+)
+
+# =========================================================
+# 7. Vérifications
+# =========================================================
+
+head(alpha_phylo_arch_df)
+
+summary(alpha_phylo_arch_df$SES_PD_ARCH)
+summary(alpha_phylo_arch_df$SES_MPD_ARCH)
+summary(alpha_phylo_arch_df$SES_MNTD_ARCH)
+
+# PARTIE 3. DIVERSITE FONCTIONNELLE
+
+# 3.1 Import table traits OTU
+traits_otu_raw <- read_csv2(
+  file = path_traits_otu,
+  show_col_types = FALSE,
+  guess_max = 100000
+)
+
+traits_otu <- traits_otu_raw %>%
+  as.data.frame()
+
+if (!"OTU_name" %in% colnames(traits_otu) && !"ASV_name" %in% colnames(traits_otu)) {
+  stop("Aucune colonne 'OTU_name' ou 'ASV_name' trouvée dans DATA_TRAITS_PER_OTU.csv")
+}
+
+id_col <- if ("OTU_name" %in% colnames(traits_otu)) "OTU_name" else "ASV_name"
+rownames(traits_otu) <- traits_otu[[id_col]]
+
+meta_cols_traits <- c("Taxonomic_affiliation", "Taxonomic_match_level", "ASV_name", "OTU_name")
+meta_cols_traits <- intersect(meta_cols_traits, colnames(traits_otu))
+
+traits_keep <- c(
+  "gram_stain_positive",
+  "gram_stain_negative",
+  "cell_length_<=_0.9",
+  "cell_length_>_0.9_to_1.3",
+  "cell_length_>_1.3_to_2",
+  "cell_length_>_2",
+  "cell_width_<=_0.3",
+  "cell_width_>_0.3_to_0.5",
+  "cell_width_>_0.5_to_0.7",
+  "cell_width_>_0.7",
+  "cell_shape_coccus-shaped",
+  "cell_shape_rod-shaped",
+  "cell_shape_filament-shaped",
+  "cell_shape_ovoid-shaped",
+  "cell_shape_pleomorphic-shaped",
+  "cell_shape_curved-shaped",
+  "cell_shape_other",
+  "cell_shape_spiral-shaped",
+  "motility_no",
+  "motility_yes",
+  "flagellum_arrangement_polar",
+  "flagellum_arrangement_peritrichous",
+  "flagellum_arrangement_gliding",
+  "pigmentation_production_yes",
+  "pigmentation_production_no",
+  "temperature_preference_psychrophilic",
+  "temperature_preference_psychrotrophic",
+  "temperature_preference_mesophilic",
+  "temperature_preference_thermophilic",
+  "pH_preference_acidophile",
+  "pH_preference_acido-neutrophile",
+  "pH_preference_neutrophile",
+  "pH_preference_alkalino-neutrophile",
+  "pH_preference_alkalino-alkaliphile",
+  "spore_formation_no",
+  "spore_formation_yes",
+  "oxygen_tolerance_facultative",
+  "oxygen_tolerance_microaerophile",
+  "oxygen_tolerance_anaerobe",
+  "oxygen_tolerance_aerobe",
+  "energy_source_chemotroph",
+  "energy_source_phototroph",
+  "electron_donnor_organotroph",
+  "electron_donnor_lithotroph",
+  "carbon_source_autotroph",
+  "carbon_source_heterotroph",
+)
+
+traits_only <- traits_otu %>%
+  dplyr::select(-dplyr::all_of(meta_cols_traits))
+
+# Sélection des traits
+traits_keep_present <- intersect(traits_keep, colnames(traits_only))
+
+traits_missing <- setdiff(traits_keep, colnames(traits_only))
+
+if (length(traits_missing) > 0) {
+  warning(
+    "Traits absents :\n",
+    paste(traits_missing, collapse = "\n")
+  )
+}
+
+traits_only <- traits_only[, traits_keep_present, drop = FALSE]
+
+cat("Nombre de traits conservés :", ncol(traits_only), "\n")
+cat("Nombre de traits sélectionnés :", length(traits_keep), "\n")
+
+traits_only[] <- lapply(traits_only, function(x) {
+  if (is.character(x)) {
+    x <- gsub(",", ".", x)
+    suppressWarnings(as.numeric(x))
+  } else {
+    as.numeric(x)
+  }
+})
+
+cat("Dimensions traits_only :", dim(traits_only), "\n")
+
+# 3.2 Harmoniser noms entre ps_alpha et BactoTraits
+sp_com <- as(otu_table(ps_alpha), "matrix")
+if (taxa_are_rows(ps_alpha)) {
+  sp_com <- t(sp_com)
+}
+
+common_taxa_fd <- intersect(colnames(sp_com), rownames(traits_only))
+cat("Nombre de taxons communs (fonctionnel) :", length(common_taxa_fd), "\n")
+
+if (length(common_taxa_fd) < 10) {
+  stop("Très peu de taxons communs entre ps_alpha et DATA_TRAITS_PER_OTU.")
+}
+
+sp_com2 <- sp_com[, common_taxa_fd, drop = FALSE]
+traits2 <- traits_only[common_taxa_fd, , drop = FALSE]
+
+# garder taxons présents dans ps_alpha
+keep_abund <- colSums(sp_com2, na.rm = TRUE) > 0
+sp_com2 <- sp_com2[, keep_abund, drop = FALSE]
+traits2 <- traits2[keep_abund, , drop = FALSE]
+
+# garder taxons avec au moins une info de trait
+keep_trait_info <- rowSums(!is.na(traits2)) > 0
+sp_com2 <- sp_com2[, keep_trait_info, drop = FALSE]
+traits2 <- traits2[keep_trait_info, , drop = FALSE]
+
+# garder colonnes de traits informatives
+keep_trait_cols <- colSums(!is.na(traits2)) > 0
+traits2 <- traits2[, keep_trait_cols, drop = FALSE]
+
+# retirer colonnes constantes ou entièrement NA
+keep_var <- vapply(traits2, function(x) {
+  x2 <- x[!is.na(x)]
+  length(x2) > 0 && length(unique(x2)) > 1
+}, logical(1))
+
+cat("Longueur keep_var :", length(keep_var), "\n")
+cat("Nombre de colonnes traits2 :", ncol(traits2), "\n")
+cat("Colonnes gardées :", sum(keep_var), "\n")
+
+stopifnot(length(keep_var) == ncol(traits2))
+
+traits2 <- traits2[, keep_var, drop = FALSE]
+
+cat("Dimensions après filtres - sp_com2 :", dim(sp_com2), "\n")
+cat("Dimensions après filtres - traits2 :", dim(traits2), "\n")
+
+# garder taxons avec au moins une info de trait
+keep_trait_info <- rowSums(!is.na(traits2)) > 0
+
+sp_com2 <- sp_com2[, keep_trait_info, drop = FALSE]
+traits2 <- traits2[keep_trait_info, , drop = FALSE]
+
+# vérification alignement
+stopifnot(identical(colnames(sp_com2), rownames(traits2)))
+
+# filtre complétude taxons
+prop_info_taxa <- rowMeans(!is.na(traits2))
+keep_taxa_na <- prop_info_taxa >= 0.20
+
+sp_com2 <- sp_com2[, keep_taxa_na, drop = FALSE]
+traits2 <- traits2[keep_taxa_na, , drop = FALSE]
+
+# filtre complétude traits
+prop_info_traits <- colMeans(!is.na(traits2))
+keep_traits_na <- prop_info_traits >= 0.05
+traits2 <- traits2[, keep_traits_na, drop = FALSE]
+
+cat("Après filtre NA - sp_com2 :", dim(sp_com2), "\n")
+cat("Après filtre NA - traits2 :", dim(traits2), "\n")
+
+# re-sécurité
+stopifnot(identical(colnames(sp_com2), rownames(traits2)))
+
+# 3.3 Distance fonctionnelle
+dist_traits <- vegdist(
+  x = traits2,
+  method = "altGower",
+  na.rm = TRUE
+)
+
+sum_na_dist <- sum(is.na(dist_traits))
+cat("Nombre de distances NA :", sum_na_dist, "\n")
+
+if (sum_na_dist > 0) {
+  
+  dist_mat <- as.matrix(dist_traits)
+  
+  taxa_problem <- rownames(dist_mat)[
+    rowSums(is.na(dist_mat)) > 0
+  ]
+  
+  cat("Nombre de taxons problématiques retirés :", length(taxa_problem), "\n")
+  print(taxa_problem)
+  
+  sp_com2 <- sp_com2[, !colnames(sp_com2) %in% taxa_problem, drop = FALSE]
+  traits2 <- traits2[!rownames(traits2) %in% taxa_problem, , drop = FALSE]
+  
+  stopifnot(identical(colnames(sp_com2), rownames(traits2)))
+  
+  dist_traits <- vegdist(
+    x = traits2,
+    method = "altGower",
+    na.rm = TRUE
+  )
+  
+  sum_na_dist <- sum(is.na(dist_traits))
+  cat("Nombre de distances NA après retrait :", sum_na_dist, "\n")
+  
+  if (sum_na_dist > 0) {
+    stop("Il reste encore des distances NA après retrait des taxons problématiques.")
+  }
+}
+
+# 3.4 PCoA de l'espace fonctionnel
+pcoa_res <- ape::pcoa(dist_traits)
+
+eig_table <- data.frame(
+  Axis         = seq_len(length(pcoa_res$values$Relative_eig)),
+  Relative_eig = pcoa_res$values$Relative_eig,
+  Cumulative   = cumsum(pcoa_res$values$Relative_eig)
+)
+
+# =========================================================
+# Qualité de l'espace fonctionnel (Maire et al. 2015)
+# =========================================================
+
+quality_pcoa_space <- function(dist_initial, axes, k_values = 2:7) {
+  # Distance initiale
+  x <- as.matrix(dist_initial)
+  x_vec <- x[upper.tri(x)]
+  
+  res <- lapply(k_values, function(k) {
+    
+    if (k > ncol(axes)) return(NULL)
+    # Distance dans l’espace PCoA
+    y <- dist(axes[, 1:k, drop = FALSE])
+    y <- as.matrix(y)
+    y_vec <- y[upper.tri(y)]
+    
+    # mise à l'échelle comme dans Maire et al.
+    y_scaled <- y_vec * max(x_vec, na.rm = TRUE) / max(y_vec, na.rm = TRUE)
+    
+    # calcul du mSD
+    mSD <- mean((x_vec - y_scaled)^2, na.rm = TRUE)
+    
+    data.frame(
+      k = k,
+      mSD = mSD
+    )
+  })
+  
+  bind_rows(res)
+}
+
+quality_fd <- quality_pcoa_space(
+  dist_initial = dist_traits,
+  axes = pcoa_res$vectors,
+  k_values = 2:min(10, ncol(pcoa_res$vectors))
+)
+
+plot(
+  quality_fd$k,
+  quality_fd$mSD,
+  type = "b",
+  xlab = "Nombre d'axes PCoA",
+  ylab = "mSD",
+  main = "Qualité de l'espace fonctionnel"
+)
+
+# IMPORTANT :
+k <- 6
+
+cat("Nombre d'axes retenus pour les indices fonctionnels :", k, "\n")
+
+traits_axes <- as.data.frame(pcoa_res$vectors[, 1:k, drop = FALSE])
+traits_axes <- traits_axes[colnames(sp_com2), , drop = FALSE]
+
+# 3.5 Calcul des métriques fonctionnelles
+plan(sequential)
+options(future.globals.maxSize = 4 * 1024^3)
+
+fric <- fd_fric(traits = traits_axes, sp_com = sp_com2, stand = TRUE)
+fdiv <- fd_fdiv(traits = traits_axes, sp_com = sp_com2)
+feve <- fd_feve(traits = traits_axes, sp_com = sp_com2)
+fdis <- fd_fdis(traits = traits_axes, sp_com = sp_com2)
+raoq <- fd_raoq(traits = traits_axes, sp_com = sp_com2)
+
+fd_metrics <- fric %>%
+  left_join(fdiv, by = "site") %>%
+  left_join(feve, by = "site") %>%
+  left_join(fdis, by = "site") %>%
+  left_join(raoq, by = "site") %>%
+  rename(Sample_ID = site)
+
+alpha_func_df <- fd_metrics %>%
+  rename(
+    FRic = FRic,
+    FDiv = FDiv,
+    FEve = FEve,
+    FDis = FDis,
+    RaoQ = Q
+  )
+
+# # 3.6 Modèle nul fonctionnel
+fd_ses <- read.csv("D:/RhonEco_MicroBiome/Results/Modele_nul/fd_ses.csv", row.names = 1)
+
+fd_ses <- fd_ses %>%
+  rename(
+    Sample_ID = site,
+    SES_FRic = fric,
+    SES_FDiv = fdiv,
+    SES_FEve = feve,
+    SES_FDis = fids,
+    SES_RaoQ = raoq
+  )
+
+
+# set.seed(123)
+# 
+# sp_pa <- vegan::decostand(sp_com2, method = "pa")
+# 
+# compute_fd_all <- function(mat) {
+#   
+#   fric_i <- fd_fric(traits = traits_axes, sp_com = mat, stand = TRUE)$FRic
+#   fdiv_i <- fd_fdiv(traits = traits_axes, sp_com = mat)$FDiv
+#   fdis_i <- fd_fdis(traits = traits_axes, sp_com = mat)$FDis
+#   raoq_i <- fd_raoq(traits = traits_axes, sp_com = mat)$Q
+#   
+#   data.frame(
+#     Sample_ID = rownames(mat),
+#     FRic = fric_i,
+#     FDiv = fdiv_i,
+#     FDis = fdis_i,
+#     RaoQ = raoq_i
+#   )
+# }
+# 
+# n_runs <- 99 # 999 pour vraie analyse
+# 
+# null_list <- replicate(n_runs, {
+#   
+#   mat_null <- vegan::randomizeMatrix(sp_pa, null.model = "richness")
+#   
+#   compute_fd_all(mat_null)
+#   
+# }, simplify = FALSE)
+# 
+# calc_ses <- function(obs, null_mat) {
+#   null_mean <- rowMeans(null_mat, na.rm = TRUE)
+#   null_sd   <- apply(null_mat, 1, sd, na.rm = TRUE)
+#   
+#   ses <- (obs - null_mean) / null_sd
+#   ses[null_sd == 0] <- NA
+#   
+#   ses
+# }
+# 
+# fric_null <- do.call(cbind, lapply(null_list, function(x) x$FRic))
+# fdiv_null <- do.call(cbind, lapply(null_list, function(x) x$FDiv))
+# fdis_null <- do.call(cbind, lapply(null_list, function(x) x$FDis))
+# raoq_null <- do.call(cbind, lapply(null_list, function(x) x$RaoQ))
+# 
+# alpha_func_df$SES_FRic <- calc_ses(alpha_func_df$FRic, fric_null)
+# alpha_func_df$SES_FDiv <- calc_ses(alpha_func_df$FDiv, fdiv_null)
+# alpha_func_df$SES_FDis <- calc_ses(alpha_func_df$FDis, fdis_null)
+# alpha_func_df$SES_RaoQ <- calc_ses(alpha_func_df$RaoQ, raoq_null)
+
+
+# 4) FUSION GLOBALE
+
+
+alpha_div_all_2 <- alpha_tax_df %>%
+  left_join(phylo_PM_df, by = "Sample_ID") %>%
+  left_join(alpha_phylo_bact_df, by = "Sample_ID") %>%
+  left_join(alpha_phylo_arch_df, by = "Sample_ID") %>%
+  left_join(alpha_func_df, by = "Sample_ID") %>%
+  left_join(fd_ses, by = "Sample_ID")
+
+# =========================================================
+# 5) AJOUT DES METADONNEES
+# =========================================================
+
+meta <- data.frame(sample_data(ps_alpha), check.names = FALSE)
+meta$Sample_ID <- rownames(meta)
+
+alpha_div_all_2 <- meta %>%
+  left_join(alpha_div_all_2, by = "Sample_ID")
+
+# Remettre dans l'ordre des samples de ps_alpha
+alpha_div_all_2 <- alpha_div_all_2[match(sample_names(ps_alpha), alpha_div_all_2$Sample_ID), ]
+
+# =========================================================
+# 6) OBJET LONG POUR PLOTS
+# =========================================================
+
+alpha_div_long <- alpha_div_all_2 %>%
+  pivot_longer(
+    cols = c(
+      Richesse_ASV, Richesse_Genre, Richesse_Famille,
+      Observed, Shannon, Simpson, Chao1, Pielou,
+      PD_PM, MPD_PM, MNTD_PM, 
+      SES_PD_PM, SES_MPD_PM, SES_MNTD_PM,
+      PD_BACT, MPD_BACT, MNTD_BACT, 
+      SES_PD_BACT, SES_MPD_BACT, SES_MNTD_BACT,
+      PD_ARCH, MPD_ARCH, MNTD_ARCH, 
+      SES_PD_ARCH, SES_MPD_ARCH, SES_MNTD_ARCH,
+      FRic, FDiv, FEve, FDis, RaoQ,
+      SES_FRic, SES_FDiv, SES_FEve, SES_FDis, SES_RaoQ
+    ),
+    names_to = "Metric",
+    values_to = "Value"
+  ) %>%
+  mutate(
+    Metric_Group = case_when(
+      Metric %in% c("Richesse_ASV", "Richesse_Genre", "Richesse_Famille", "Observed", "Shannon", "Simpson", "Chao1", "Pielou") ~ "Taxonomique",
+      Metric %in% c("PD_PM", "MPD_PM", "MNTD_PM") ~ "Phylogénétique",
+      Metric %in% c("SES_PD_PM", "SES_MPD_PM", "SES_MNTD_PM") ~ "SES_Phylogénétique",
+      Metric %in% c("PD_BACT", "MPD_BACT", "MNTD_BACT") ~ "Phylogénétique_BACT",
+      Metric %in% c("SES_PD_BACT", "SES_MPD_BACT", "SES_MNTD_BACT") ~ "SES_Phylogénétique_BACT",
+      Metric %in% c("PD_ARCH", "MPD_ARCH", "MNTD_ARCH") ~ "Phylogénétique_ARCH",
+      Metric %in% c("SES_PD_ARCH", "SES_MPD_ARCH", "SES_MNTD_ARCH") ~ "SES_Phylogénétique_ARCH",
+      Metric %in% c("FRic", "FDiv", "FEve", "FDis", "RaoQ") ~ "Fonctionnelle",
+      Metric %in% c("SES_FRic", "SES_FDiv", "SES_FEve", "SES_FDis", "SES_RaoQ") ~ "SES_Fonctionnelle",
+      TRUE ~ "Autre"
+    )
+  )
+
+# =========================================================
+# 7) EXPORT
+# =========================================================
+
+write.csv(alpha_tax_df, file.path(out_ind, "alpha_taxonomique.csv"), row.names = FALSE)
+write.csv(alpha_phylo_df, file.path(out_ind, "alpha_phylogenetique.csv"), row.names = FALSE)
+write.csv(alpha_func_df, file.path(out_ind, "alpha_fonctionnelle.csv"), row.names = FALSE)
+
+
+write.csv(alpha_div_all,  file.path(out_ind, "alpha_diversite_globale.csv"), row.names = FALSE)
+write.csv(alpha_div_long, file.path(out_ind, "alpha_diversite_globale_long.csv"), row.names = FALSE)
+
+write.csv(eig_table, file.path(out_ind, "functional_PCoA_eigenvalues.csv"), row.names = FALSE)
+write.csv(traits_axes, file.path(out_ind, "functional_space_axes.csv"), row.names = TRUE)
+
+# =========================================================
+# 8) VERIFICATIONS
+# =========================================================
+
+cat("\nDimensions table finale :", dim(alpha_div_all), "\n")
+cat("\nColonnes disponibles :\n")
+print(colnames(alpha_div_all))
+
+cat("\nRésumé métriques :\n")
+print(summary(alpha_div_all[, c(
+  "Richesse_ASV", "Observed", "Richesse_Genre", "Richesse_Famille",
+  "Shannon", "Simpson", "Pielou", "Chao1",
+  "Faith_PD", "MPD", "MNTD",
+  "FRic", "FDiv", "FEve", "FDis", "RaoQ",
+  "SES_FRic", "SES_FDiv", "SES_FEve", "SES_FDis", "SES_RaoQ"
+)]))
+
+cat("\nFichiers exportés dans :", out_ind, "\n")
+```
+
+#### Indices Taxonomiques
+
+| Indice | Ce que ça mesure | Interprétation | Question écologique |
+|------------------|------------------|------------------|------------------|
+| **Richesse_ASV** | Nombre d’ASV (résolution fine) | ↑ élevé → forte diversité fine ↓ faible → faible diversité | Combien de variants génétiques distincts sont présents ? |
+| **Richesse_Genre** | Nombre de genres | ↑ élevé → diversité taxonomique intermédiaire élevée | Combien de genres différents composent la communauté ? |
+| **Richesse_Famille** | Nombre de familles | ↑ élevé → diversité large (niveau macro) | Combien de familles taxonomiques sont présentes ? |
+| **Observed** | Nombre total de taxons observés | ↑ élevé → communauté riche | Combien de taxons sont directement observés dans l’échantillon ? |
+| **Shannon** | Diversité (richesse + équitabilité) | ↑ élevé → communauté diversifiée et équilibrée | Quelle est la diversité globale de la communauté ? |
+| **Simpson** | Dominance des espèces | ↑ élevé → dominance faible (communauté équilibrée) ↓ faible → dominance forte | Certaines espèces dominent-elles la communauté ? |
+| **Chao1** | Richesse estimée (inclut les rares) | ↑ élevé → forte richesse cachée | Y a-t-il beaucoup d’espèces rares non observées ? |
+| **Pielou** | Équitabilité des abondances | ↑ élevé → abondances homogènes ↓ faible → dominance marquée | Les espèces sont-elles réparties de manière équitable ? |
+
+| Indice | Ce que ça mesure | Interprétation | Question écologique |
+|------------------|------------------|------------------|------------------|
+| **Faith_PD** (Phylogenetic Distance) | Longueur totale de l’arbre phylogénétique | ↑ élevé → lignées très diversifiées ↓ faible → lignées proches | Quelle est la diversité phylogénétique totale de la communauté ? |
+| **MPD** (Mean Pairwise Distance) | Distance moyenne entre toutes les espèces | ↑ élevé → espèces éloignées (diversité profonde) ↓ faible → espèces proches (clustering) | Les espèces sont-elles globalement proches ou éloignées phylogénétiquement ? |
+| **MNTD** (Mean Nearest Taxon Distance) | Distance avec le plus proche voisin | ↑ élevé → espèces isolées ↓ faible → espèces très proches (clustering fin) | Les espèces proches phylogénétiquement sont-elles regroupées ? |
+
+#### Indices fonctionnels
+
+[Fundiversity - (Doc)](https://cran.r-project.org/web/packages/fundiversity/vignettes/fundiversity.html)
+
+| Indice | Description | Interprétation | Question écologique |
+|------------------|------------------|------------------|------------------|
+| **FRic** (Functional Richness) | Volume de l’espace fonctionnel | ↑ élevé → plus de traits (niches) Indépendant des abondances | Quel volume de niches fonctionnelles sont occupées ? |
+| **FDiv** (Functional Divergence) | Répartition de l'abondance selon les différents traits | ↑ élevé → dominantes spécialisées (extrêmes) ↓ faible → dominantes généralistes (centre) | Les fonctions dominantes sont-elles spécialisées ou généralistes ? |
+| **FEve** (l'équitabilité fonctionnelle) | Régularité de la distribution des espèces (et de leurs abondances) dans l'espace des traits | ↑ élevé → traits homogènes ↓ faible → redondance / regroupement | L’espace fonctionnel est-il homogène ou structuré ? |
+| **FDis** (Functional Dispersion) | Variations de l'écart pondéré par l'abondance des valeurs des caractéristiques des espèces par rapport au centre de l'espace fonctionnel | ↑ élevé → espèces très différentes ↓ faible → espèces similaires | À quel point la communauté est fonctionnellement dispersée ? |
+| **RaoQ** (Rao’s Quadratic Entropy) | Divergence multidimensionnelle dans l'espace des traits | ↑ élevé → diversité fonctionnelle réelle élevée (intègre abondances + distances) | Quelle est la diversité fonctionnelle réelle en tenant compte des dominances ? |
+
+## 5. ViolinPlot
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+alpha_div_all_2025 <- alpha_div_all_2 %>% 
+  filter(
+    !str_detect(Sample_ID, "RH24")
+  )
+
+alpha_plot <- alpha_div_all_2025 %>%
+  mutate(
+    Grand_Secteur = case_when(
+      Secteur %in% c("Brégnier-Cordon") ~ "Haut Rhône",
+      Secteur %in% c("Péage-de-Roussillon") ~ "Rhône moyen",
+      Secteur %in% c("Donzere-Mondragon") ~ "Rhône inférieur",
+      TRUE ~ NA_character_
+    ),
+    Grand_Secteur = factor(Grand_Secteur, levels = c("Haut Rhône", "Rhône moyen", "Rhône inférieur")),
+    Typologie = factor(Typologie, levels = c("Eupotamon", "Parapotamon", "Plesiopotamon"))
+  ) %>%
+  filter(
+    !is.na(Grand_Secteur),
+    !is.na(Typologie)
+  ) %>%
+  pivot_longer(
+    cols = c(
+      "Observed", "Richesse_ASV", "Richesse_Genre", "Richesse_Famille",
+      "Shannon", "Simpson", "Pielou", "Chao1", "Shannon_Exp",
+      "PD_PM", "MPD_PM", "MNTD_PM",
+      "SES_PD_PM", "SES_MPD_PM", "SES_MNTD_PM",
+      "PD_BACT", "MPD_BACT", "MNTD_BACT",
+      "SES_PD_BACT", "SES_MPD_BACT", "SES_MNTD_BACT",
+      "PD_ARCH", "MPD_ARCH", "MNTD_ARCH",
+      "SES_PD_ARCH", "SES_MPD_ARCH", "SES_MNTD_ARCH",
+      "FRic", "FDiv", "FEve", "FDis", "RaoQ",
+      "SES_FRic", "SES_FDiv", "SES_FEve", "SES_FDis", "SES_RaoQ"
+    ),
+    names_to = "Metric",
+    values_to = "Value"
+  ) %>%
+  mutate(
+    Metric_Group = case_when(
+      Metric %in% c("Observed", "Richesse_ASV", "Richesse_Genre", "Richesse_Famille",
+                    "Shannon", "Simpson", "Pielou", "Chao1", "Shannon_Exp") ~ "Taxonomique",
+      Metric %in% c("PD_PM", "MPD_PM", "MNTD_PM") ~ "Phylogénétique",
+      Metric %in% c("SES_PD_PM", "SES_MPD_PM", "SES_MNTD_PM") ~ "SES_Phylogénétique",
+      Metric %in% c("PD_BACT", "MPD_BACT", "MNTD_BACT") ~ "Phylogénétique_BACT",
+      Metric %in% c("SES_PD_BACT", "SES_MPD_BACT", "SES_MNTD_BACT") ~ "SES_Phylogénétique_BACT",
+      Metric %in% c("PD_ARCH", "MPD_ARCH", "MNTD_ARCH") ~ "Phylogénétique_ARCH",
+      Metric %in% c("SES_PD_ARCH", "SES_MPD_ARCH", "SES_MNTD_ARCH") ~ "SES_Phylogénétique_ARCH",
+      Metric %in% c("FRic", "FDiv", "FEve", "FDis", "RaoQ") ~ "Fonctionnelle",
+      Metric %in% c("SES_FRic", "SES_FDiv", "SES_FEve", "SES_FDis", "SES_RaoQ") ~ "SES_Fonctionnelle",
+      TRUE ~ "Autre"
+    )
+  )
+
+table(alpha_plot$Grand_Secteur, alpha_plot$Typologie) # x15 métriques
+table(alpha_plot$Metric_Group)# x15 métriques
+```
+
+```{r}
+plot_violin_metric <- function(data, metric_name) {
+  
+  ggplot(
+    data = data %>% filter(Metric == metric_name),
+    aes(x = Typologie, y = Value, fill = Typologie)
+  ) +
+    
+    geom_violin(trim = FALSE, alpha = 0.7, color = "black") +
+    
+    geom_boxplot(
+      width = 0.12,
+      outlier.shape = NA,
+      alpha = 0.9
+    ) +
+    
+    geom_jitter(
+      aes(color = Typologie),
+      width = 0.12,
+      size = 1.6,
+      alpha = 0.5
+    ) +
+    
+    facet_wrap(~ Grand_Secteur, nrow = 1) +
+    
+    scale_fill_viridis_d(
+      option = "D",
+      begin = 0.10,
+      end = 0.90
+    ) +
+    
+    scale_color_viridis_d(
+      option = "D",
+      begin = 0.10,
+      end = 0.90
+    ) +
+    
+    labs(
+      title = metric_name,
+      x = "Typologie",
+      y = metric_name
+    ) +
+    
+    theme_bw(base_size = 13) +
+    
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      strip.text = element_text(face = "bold"),
+      axis.text.x = element_text(angle = 20, hjust = 1),
+      legend.position = "none"
+    )
+}
+```
+
+#### Plot Taxonomie
+
+```{r}
+p_Observed <- plot_violin_metric(alpha_plot, "Observed")
+p_Richesse_ASV <- plot_violin_metric(alpha_plot, "Richesse_ASV")
+p_Richesse_Genre  <- plot_violin_metric(alpha_plot, "Richesse_Genre")
+p_Richesse_Famille    <- plot_violin_metric(alpha_plot, "Richesse_Famille")
+p_Shannon     <- plot_violin_metric(alpha_plot, "Shannon")
+p_Simpson     <- plot_violin_metric(alpha_plot, "Simpson")
+p_Pielou     <- plot_violin_metric(alpha_plot, "Pielou")
+p_Chao1    <- plot_violin_metric(alpha_plot, "Chao1")
+p_Shannon_Exp    <- plot_violin_metric(alpha_plot, "Shannon_Exp")
+
+p_Observed
+p_Richesse_ASV
+p_Richesse_Genre
+p_Richesse_Famille
+p_Shannon
+p_Simpson
+p_Pielou
+p_Chao1
+p_Shannon_Exp
+```
+
+```{r}
+# =========================================================
+# Facette plot : Observed + Shannon_Exp
+# =========================================================
+
+library(dplyr)
+library(ggplot2)
+library(viridis)
+
+alpha_obs_shannon <- alpha_plot %>%
+  filter(Metric %in% c("Observed", "Shannon_Exp")) %>%
+  mutate(
+    Metric = factor(
+      Metric,
+      levels = c("Observed", "Shannon_Exp"),
+      labels = c("Richesse observée", "Diversité d'ordre 1")
+    ),
+    Typologie = factor(
+      Typologie,
+      levels = c("Eupotamon", "Parapotamon", "Plesiopotamon")
+    )
+  )
+
+p_obs_shannon <- ggplot(
+  alpha_obs_shannon,
+  aes(x = Typologie, y = Value, fill = Typologie)
+) +
+  
+  geom_violin(
+    trim = FALSE,
+    alpha = 0.7,
+    color = "black"
+  ) +
+  
+  geom_boxplot(
+    width = 0.12,
+    outlier.shape = NA,
+    alpha = 0.9
+  ) +
+  
+  geom_jitter(
+    aes(color = Typologie),
+    width = 0.12,
+    size = 1.6,
+    alpha = 0.5
+  ) +
+  
+  facet_grid(
+    Metric ~ Grand_Secteur,
+    scales = "free_y"
+  ) +
+  
+  scale_fill_viridis_d(
+    option = "D",
+    begin = 0.10,
+    end = 0.90
+  ) +
+  
+  scale_color_viridis_d(
+    option = "D",
+    begin = 0.10,
+    end = 0.90
+  ) +
+  
+  labs(
+    title = "Richesse observée et diversité effective de Shannon",
+    x = "Typologie de lône",
+    y = "Valeur de la métrique"
+  ) +
+  
+  theme_bw(base_size = 13) +
+  
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    strip.text = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 20, hjust = 1),
+    legend.position = "none"
+  )
+
+p_obs_shannon
+
+ggsave(
+    filename = file.path(out_ind, paste0("Alpha_", "obs_shannon", ".png")),
+    plot = p_obs_shannon,
+    width = 8,
+    height = 6,
+    dpi = 300
+  )
+```
+
+```{r}
+plots <- list(
+  Observed          = p_Observed,
+  Richesse_ASV      = p_Richesse_ASV,
+  Richesse_Genre    = p_Richesse_Genre,
+  Richesse_Famille  = p_Richesse_Famille,
+  Shannon           = p_Shannon,
+  Simpson           = p_Simpson,
+  Pielou            = p_Pielou,
+  Chao1             = p_Chao1,
+  Shannon_Exp       = p_Shannon_Exp
+)
+
+for (name in names(plots)) {
+  
+  ggsave(
+    filename = file.path(out_ind, paste0("Alpha_", name, ".png")),
+    plot = plots[[name]],
+    width = 8,
+    height = 4,
+    dpi = 300
+  )
+  
+}
+```
+
+```{r}
+# =========================================================
+# SCRIPT POUR L'EXTRACTION DES STATISTIQUES DU TEXTE
+# =========================================================
+
+# Chargement des librairies nécessaires
+library(dplyr)
+library(rstatix) # Pour des tests statistiques clairs (Dunn)
+library(dplyr)
+library(tibble)
+
+# 1. On extrait les metadata et on force les noms de lignes à devenir une vraie colonne "Sample_ID"
+meta_df <- as(sample_data(ps_rare), "data.frame") %>%
+  rownames_to_column(var = "Sample_ID")
+
+# 2. On fusionne proprement (join) la colonne Grand_Secteur dans votre tableau de diversité
+alpha_div_all_2 <- alpha_div_all_2 %>%
+  left_join(meta_df %>% select(Sample_ID, Grand_Secteur), by = "Sample_ID")
+
+# 3. On s'assure que Grand_Secteur est un facteur pour les tests statistiques
+alpha_div_all_2$Grand_Secteur <- as.factor(alpha_div_all_2$Grand_Secteur)
+
+# Vérification pour s'assurer qu'il n'y a pas de NA générés
+summary(alpha_div_all_2$Grand_Secteur)
+
+# =========================================================
+# PARTIE 1 : RICHESSE EN OTU (Richesse_ASV ou Observed)
+# =========================================================
+cat("\n--- 1. RICHESSE EN OTU (ASV) ---\n")
+
+# A. Calcul des Moyennes ± Ecart-types (pour remplacer les XX ± XX)
+stats_richesse <- alpha_plot %>%
+  group_by(Grand_Secteur) %>%
+  summarise(
+    Moyenne = round(mean(Richesse_ASV, na.rm = TRUE), 1),
+    Ecart_Type = round(sd(Richesse_ASV, na.rm = TRUE), 1)
+  )
+print(stats_richesse)
+# -> Utilisez ces résultats pour "RI (XX ± XX)" et "HR (XX ± XX)"
+
+# B. Test de Kruskal-Wallis Global (pour "p < 0,001")
+kw_richesse <- alpha_tax_df %>% 
+  kruskal_test(Richesse_ASV ~ Grand_Secteur)
+print(kw_richesse)
+# -> Regardez la colonne 'p' pour la p-value globale
+
+# C. Test Post-hoc de Dunn avec correction de Benjamini-Hochberg (BH)
+dunn_richesse <- alpha_tax_df %>% 
+  dunn_test(Richesse_ASV ~ Grand_Secteur, p.adjust.method = "BH")
+print(dunn_richesse)
+# -> Regardez la colonne 'p.adj' pour confirmer vos valeurs RI vs HR, etc.
+
+
+# =========================================================
+# PARTIE 2 : DIVERSITÉ D'ORDRE 1 (Exponentielle de Shannon)
+# =========================================================
+cat("\n--- 2. DIVERSITÉ D'ORDRE 1 (Shannon_Exp) ---\n")
+
+# A. Calcul des Moyennes ± Ecart-types (Optionnel mais utile pour l'interprétation)
+stats_ordre1 <- alpha_tax_df %>%
+  group_by(Grand_Secteur) %>%
+  summarise(
+    Moyenne = round(mean(Shannon_Exp, na.rm = TRUE), 1),
+    Ecart_Type = round(sd(Shannon_Exp, na.rm = TRUE), 1)
+  )
+print(stats_ordre1)
+
+# B. Test de Kruskal-Wallis Global (pour "p = X")
+kw_ordre1 <- alpha_tax_df %>% 
+  kruskal_test(Shannon_Exp ~ Grand_Secteur)
+print(kw_ordre1)
+# -> Utilisez la colonne 'p' pour remplacer le "X"
+
+# C. Test Post-hoc de Dunn avec correction de Benjamini-Hochberg (BH)
+dunn_ordre1 <- alpha_tax_df %>% 
+  dunn_test(Shannon_Exp ~ Grand_Secteur, p.adjust.method = "BH")
+print(dunn_ordre1)
+# -> Regardez la colonne 'p.adj' pour remplacer le "padj = X pour HR vs RI et HR vs RM"
+```
+
+#### Plot Phylogenie
+
+```{r}
+p_Faith_PD <- plot_violin_metric(alpha_plot, "PD_PM")
+p_MPD  <- plot_violin_metric(alpha_plot, "MPD_PM")
+p_MNTD    <- plot_violin_metric(alpha_plot, "MNTD_PM")
+
+p_Faith_PD_SES <- plot_violin_metric(alpha_plot, "SES_PD_PM")
+p_MPD_SES  <- plot_violin_metric(alpha_plot, "SES_MPD_PM")
+p_MNTD_SES    <- plot_violin_metric(alpha_plot, "SES_MNTD_PM")
+
+p_Faith_PD
+p_MPD
+p_MNTD
+
+p_Faith_PD_SES
+p_MPD_SES
+p_MNTD_SES
+
+p_Faith_PD_BACT <- plot_violin_metric(alpha_plot, "PD_BACT")
+p_MPD_BACT  <- plot_violin_metric(alpha_plot, "MPD_BACT")
+p_MNTD_BACT    <- plot_violin_metric(alpha_plot, "MNTD_BACT")
+
+p_Faith_PD_SES_BACT <- plot_violin_metric(alpha_plot, "SES_PD_BACT")
+p_MPD_SES_BACT  <- plot_violin_metric(alpha_plot, "SES_MPD_BACT")
+p_MNTD_SES_BACT    <- plot_violin_metric(alpha_plot, "SES_MNTD_BACT")
+
+p_Faith_PD_BACT
+p_MPD_BACT
+p_MNTD_BACT
+
+p_Faith_PD_SES_BACT
+p_MPD_SES_BACT
+p_MNTD_SES_BACT
+
+p_Faith_PD_ARCH <- plot_violin_metric(alpha_plot, "PD_ARCH")
+p_MPD_ARCH      <- plot_violin_metric(alpha_plot, "MPD_ARCH")
+p_MNTD_ARCH     <- plot_violin_metric(alpha_plot, "MNTD_ARCH")
+
+p_Faith_PD_SES_ARCH <- plot_violin_metric(alpha_plot, "SES_PD_ARCH")
+p_MPD_SES_ARCH      <- plot_violin_metric(alpha_plot, "SES_MPD_ARCH")
+p_MNTD_SES_ARCH     <- plot_violin_metric(alpha_plot, "SES_MNTD_ARCH")
+
+p_Faith_PD_ARCH
+p_MPD_ARCH
+p_MNTD_ARCH
+
+p_Faith_PD_SES_ARCH
+p_MPD_SES_ARCH
+p_MNTD_SES_ARCH
+
+plots <- list(
+  Faith_PD      = p_Faith_PD,
+  MPD           = p_MPD,
+  MNTD          = p_MNTD,
+  SES_PD        = p_Faith_PD_SES,
+  SES_MPD       = p_MPD_SES,
+  SES_MNTD      = p_MNTD_SES,
+  
+  Faith_PD_BACT = p_Faith_PD_BACT,
+  MPD_BACT      = p_MPD_BACT,
+  MNTD_BACT     = p_MNTD_BACT,
+  SES_PD_BACT   = p_Faith_PD_SES_BACT,
+  SES_MPD_BACT  = p_MPD_SES_BACT,
+  SES_MNTD_BACT = p_MNTD_SES_BACT,
+  
+  Faith_PD_ARCH = p_Faith_PD_ARCH,
+  MPD_ARCH      = p_MPD_ARCH,
+  MNTD_ARCH     = p_MNTD_ARCH,
+  SES_PD_ARCH   = p_Faith_PD_SES_ARCH,
+  SES_MPD_ARCH  = p_MPD_SES_ARCH,
+  SES_MNTD_ARCH = p_MNTD_SES_ARCH
+)
+
+for (name in names(plots)) {
+  
+  ggsave(
+    filename = file.path(out_ind, paste0("Alpha_", name, ".png")),
+    plot = plots[[name]],
+    width = 8,
+    height = 6,
+    dpi = 300
+  )
+  
+}
+```
+
+#### Plot Fonctionnel
+
+```{r}
+p_FRic <- plot_violin_metric(alpha_plot, "FRic")
+p_FDiv  <- plot_violin_metric(alpha_plot, "FDiv")
+p_FEve    <- plot_violin_metric(alpha_plot, "FEve")
+p_FDis    <- plot_violin_metric(alpha_plot, "FDis")
+p_RaoQ    <- plot_violin_metric(alpha_plot, "RaoQ")
+
+p_SES_FRic <- plot_violin_metric(alpha_plot, "SES_FRic")
+p_SES_FDiv  <- plot_violin_metric(alpha_plot, "SES_FDiv")
+p_SES_FEve    <- plot_violin_metric(alpha_plot, "SES_FEve")
+p_SES_FDis    <- plot_violin_metric(alpha_plot, "SES_FDis")
+p_SES_RaoQ    <- plot_violin_metric(alpha_plot, "SES_RaoQ")
+
+p_FRic
+p_FDiv
+p_FEve
+p_FDis
+p_RaoQ
+
+p_SES_FRic
+p_SES_FDiv
+p_SES_FEve
+p_SES_FDis
+p_SES_RaoQ
+
+```
+
+```{r}
+
+plots <- list(
+  FRic          = p_FRic,
+  FDiv      = p_FDiv,
+  FEve    = p_FEve,
+  FDis          = p_FDis,
+  RaoQ      = p_RaoQ,
+  SES_FRic          = p_SES_FRic,
+  SES_FDiv      = p_SES_FDiv,
+  SES_FEve    = p_SES_FEve,
+  SES_FDis          = p_SES_FDis,
+  SES_RaoQ      = p_SES_RaoQ
+)
+
+for (name in names(plots)) {
+  
+  ggsave(
+    filename = file.path(out_ind, paste0("Alpha_", name, ".png")),
+    plot = plots[[name]],
+    width = 8,
+    height = 6,
+    dpi = 300
+  )
+  
+}
+```
+
+#### Plot Normalisé
+
+```{r}
+# =========================================================
+# 5bis. Métriques phylogénétiques et fonctionnelles
+#      normalisées par la richesse observée
+# =========================================================
+
+alpha_plot_norm <- alpha_div_all %>%
+  mutate(
+    Grand_Secteur = case_when(
+      Secteur %in% c("Brégnier-Cordon") ~ "Haut Rhône",
+      Secteur %in% c("Donzere-Mondragon") ~ "Bas Rhône",
+      TRUE ~ NA_character_
+    ),
+    Grand_Secteur = factor(Grand_Secteur, levels = c("Haut Rhône", "Bas Rhône")),
+    Typologie = factor(Typologie, levels = c("Eupotamon", "Parapotamon", "Plesiopotamon"))
+  ) %>%
+  filter(
+    !is.na(Grand_Secteur),
+    !is.na(Typologie),
+    !is.na(Observed),
+    Observed > 0
+  ) %>%
+  mutate(
+    Faith_PD_norm = Faith_PD / Observed,
+    MPD_norm      = MPD / Observed,
+    MNTD_norm     = MNTD / Observed,
+
+  ) %>%
+  pivot_longer(
+    cols = c(
+      Faith_PD_norm, MPD_norm, MNTD_norm,
+    ),
+    names_to = "Metric",
+    values_to = "Value"
+  ) %>%
+  mutate(
+    Metric_Group = case_when(
+      Metric %in% c("Faith_PD_norm", "MPD_norm", "MNTD_norm") ~ "Phylogénétique normalisée"
+    )
+  )
+
+table(alpha_plot_norm$Grand_Secteur, alpha_plot_norm$Typologie)
+table(alpha_plot_norm$Metric_Group)
+```
+
+```{r}
+plot_violin_metric_norm <- function(data, metric_name) {
+  
+  ggplot(
+    data = data %>% filter(Metric == metric_name),
+    aes(x = Typologie, y = Value, fill = Typologie)
+  ) +
+    geom_violin(trim = FALSE, alpha = 0.7, color = "black") +
+    geom_boxplot(width = 0.12, outlier.shape = NA, alpha = 0.9) +
+    geom_jitter(width = 0.12, size = 1.6, alpha = 0.7) +
+    facet_wrap(~ Grand_Secteur, nrow = 1) +
+    labs(
+      title = paste0(metric_name, " / Observed"),
+      x = "Typologie",
+      y = paste0(metric_name, " normalisé")
+    ) +
+    theme_bw(base_size = 13) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      strip.text = element_text(face = "bold"),
+      axis.text.x = element_text(angle = 20, hjust = 1),
+      legend.position = "none"
+    )
+}
+```
+
+```{r}
+p_Faith_PD_norm <- plot_violin_metric_norm(alpha_plot_norm, "Faith_PD_norm")
+p_MPD_norm      <- plot_violin_metric_norm(alpha_plot_norm, "MPD_norm")
+p_MNTD_norm     <- plot_violin_metric_norm(alpha_plot_norm, "MNTD_norm")
+
+p_Faith_PD_norm
+p_MPD_norm
+p_MNTD_norm
+```
+
+```{r}
+plots_phylo_norm <- list(
+  Faith_PD_norm = p_Faith_PD_norm,
+  MPD_norm      = p_MPD_norm,
+  MNTD_norm     = p_MNTD_norm
+)
+
+for (name in names(plots_phylo_norm)) {
+  ggsave(
+    filename = file.path(out_ind, paste0("Alpha_", name, ".png")),
+    plot = plots_phylo_norm[[name]],
+    width = 8,
+    height = 6,
+    dpi = 300
+  )
+}
+```
+
+```{r}
+p_FRic_norm <- plot_violin_metric_norm(alpha_plot_norm, "FRic_norm")
+p_FDiv_norm <- plot_violin_metric_norm(alpha_plot_norm, "FDiv_norm")
+p_FEve_norm <- plot_violin_metric_norm(alpha_plot_norm, "FEve_norm")
+p_FDis_norm <- plot_violin_metric_norm(alpha_plot_norm, "FDis_norm")
+p_RaoQ_norm <- plot_violin_metric_norm(alpha_plot_norm, "RaoQ_norm")
+
+p_FRic_norm
+p_FDiv_norm
+p_FEve_norm
+p_FDis_norm
+p_RaoQ_norm
+```
+
+#### Facette
+
+```{r}
+
+# =========================================================
+# STRUCTURE FONCTIONNELLE LOCALE
+# SES FRic / SES FDis
+# Unité statistique : Site_ID ou échantillon ?
+# Tests : Kruskal-Wallis + Dunn BH
+# Plot : typologies au sein de chaque secteur
+# =========================================================
+
+library(dplyr)
+library(ggplot2)
+library(rstatix)
+library(viridis)
+library(grid)
+
+# ---------------------------------------------------------
+# 1) Définir les métriques à analyser
+# ---------------------------------------------------------
+
+metric_labs <- c(
+  "SES_FRic" = "SES FRic",
+  "SES_FDis" = "SES FDis"
+)
+metrics_to_test <- c("SES_FRic", "SES_FDis")
+
+
+typo_levels <- c("Eupotamon", "Parapotamon", "Plesiopotamon")
+
+# ---------------------------------------------------------
+# 2) Créer la table à l'échelle Site_ID
+# ---------------------------------------------------------
+# Les pseudo-réplicats sont moyennés par Site_ID.
+
+alpha_site <- alpha_plot %>%
+  filter(Metric %in% metrics_to_test) %>%
+  mutate(
+    Site_ID = paste(Annee, Grand_Secteur, Lone, Site, sep = "_"), # Annee, Grand_Secteur, Lone, Site, sep = "_"
+    Metric_Label = factor(
+      metric_labs[as.character(Metric)],
+      levels = unname(metric_labs)
+    ),
+    Typologie = factor(
+      Typologie,
+      levels = typo_levels
+    ),
+    Grand_Secteur = factor(Grand_Secteur),
+    Site_ID = factor(Site_ID)
+  ) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur, Typologie, Lone, Site_ID) %>%
+  summarise(
+    Value = mean(Value, na.rm = TRUE),
+    n_pseudorep = n(),
+    .groups = "drop"
+  )
+
+# ---------------------------------------------------------
+# 3) Vérifications rapides
+# ---------------------------------------------------------
+
+cat("\nNombre de lignes dans alpha_site :\n")
+print(nrow(alpha_site))
+
+cat("\nNombre de sites par métrique :\n")
+print(table(alpha_site$Metric))
+
+cat("\nNombre de sites par typologie :\n")
+print(table(alpha_site$Typologie, useNA = "ifany"))
+
+cat("\nNombre de sites par secteur :\n")
+print(table(alpha_site$Grand_Secteur, useNA = "ifany"))
+
+cat("\nRépartition Metric x Typologie :\n")
+alpha_site %>%
+  count(Metric, Typologie) %>%
+  print(n = Inf)
+
+cat("\nRépartition Metric x Secteur x Typologie :\n")
+alpha_site %>%
+  count(Metric, Grand_Secteur, Typologie) %>%
+  print(n = Inf)
+
+# ---------------------------------------------------------
+# 4) Tests globaux simples
+# ---------------------------------------------------------
+
+# Effet global de la typologie
+test_typologie_global <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie)) %>%
+  group_by(Metric, Metric_Label) %>%
+  kruskal_test(Value ~ Typologie)
+
+cat("\nTest global : effet de la typologie\n")
+print(test_typologie_global)
+
+# Effet global du secteur
+test_secteur_global <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label) %>%
+  kruskal_test(Value ~ Grand_Secteur)
+
+cat("\nTest global : effet du secteur\n")
+print(test_secteur_global)
+
+# ---------------------------------------------------------
+# 5) Tests cohérents avec le facet plot
+# ---------------------------------------------------------
+# Comparaison des typologies au sein de chaque secteur.
+
+test_typologie_par_secteur <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur) %>%
+  filter(n_distinct(Typologie) >= 2) %>%
+  kruskal_test(Value ~ Typologie)
+
+cat("\nTest typologie au sein de chaque secteur\n")
+print(test_typologie_par_secteur)
+
+posthoc_typologie_par_secteur <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur) %>%
+  filter(n_distinct(Typologie) >= 2) %>%
+  dunn_test(
+    Value ~ Typologie,
+    p.adjust.method = "BH"
+  )
+
+cat("\nPost-hoc Dunn : typologie au sein de chaque secteur\n")
+print(posthoc_typologie_par_secteur)
+
+# ---------------------------------------------------------
+# 6) Fonction pour créer les lettres sans rcompanion
+# ---------------------------------------------------------
+# Fonction adaptée à 2 ou 3 groupes.
+# Les lettres sont construites à partir des p-values ajustées du Dunn test.
+
+make_letters_typology <- function(dunn_res, groups_order) {
+  
+  groups_order <- groups_order[!is.na(groups_order)]
+  n_groups <- length(groups_order)
+  
+  letters_df <- data.frame(
+    Typologie = groups_order,
+    Letter = "a",
+    stringsAsFactors = FALSE
+  )
+  
+  if (n_groups <= 1 || nrow(dunn_res) == 0) {
+    return(letters_df)
+  }
+  
+  get_p <- function(g1, g2) {
+    p_val <- dunn_res %>%
+      filter(
+        (group1 == g1 & group2 == g2) |
+          (group1 == g2 & group2 == g1)
+      ) %>%
+      pull(p.adj)
+    
+    if (length(p_val) == 0) return(NA_real_)
+    p_val[1]
+  }
+  
+  # Cas avec seulement 2 groupes présents
+  if (n_groups == 2) {
+    g1 <- groups_order[1]
+    g2 <- groups_order[2]
+    
+    p12 <- get_p(g1, g2)
+    sig12 <- !is.na(p12) && p12 < 0.05
+    
+    if (sig12) {
+      letters_df$Letter <- c("a", "b")
+    } else {
+      letters_df$Letter <- c("a", "a")
+    }
+    
+    return(letters_df)
+  }
+  
+  # Cas avec 3 groupes présents
+  if (n_groups == 3) {
+    
+    g1 <- groups_order[1]
+    g2 <- groups_order[2]
+    g3 <- groups_order[3]
+    
+    p12 <- get_p(g1, g2)
+    p13 <- get_p(g1, g3)
+    p23 <- get_p(g2, g3)
+    
+    sig12 <- !is.na(p12) && p12 < 0.05
+    sig13 <- !is.na(p13) && p13 < 0.05
+    sig23 <- !is.na(p23) && p23 < 0.05
+    
+    # Aucune différence
+    if (!sig12 && !sig13 && !sig23) {
+      letters_df$Letter <- c("a", "a", "a")
+    }
+    
+    # Trois groupes différents
+    if (sig12 && sig13 && sig23) {
+      letters_df$Letter <- c("a", "b", "c")
+    }
+    
+    # g1 différent de g2 et g3 ; g2 = g3
+    if (sig12 && sig13 && !sig23) {
+      letters_df$Letter <- c("a", "b", "b")
+    }
+    
+    # g2 différent de g1 et g3 ; g1 = g3
+    if (sig12 && !sig13 && sig23) {
+      letters_df$Letter <- c("a", "b", "a")
+    }
+    
+    # g3 différent de g1 et g2 ; g1 = g2
+    if (!sig12 && sig13 && sig23) {
+      letters_df$Letter <- c("a", "a", "b")
+    }
+    
+    # Seule différence g1-g2
+    if (sig12 && !sig13 && !sig23) {
+      letters_df$Letter <- c("a", "b", "ab")
+    }
+    
+    # Seule différence g1-g3
+    if (!sig12 && sig13 && !sig23) {
+      letters_df$Letter <- c("a", "ab", "b")
+    }
+    
+    # Seule différence g2-g3
+    if (!sig12 && !sig13 && sig23) {
+      letters_df$Letter <- c("ab", "a", "b")
+    }
+    
+    return(letters_df)
+  }
+  
+  return(letters_df)
+}
+
+# ---------------------------------------------------------
+# 7) Création des lettres de significativité
+# ---------------------------------------------------------
+
+stats_results <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur) %>%
+  group_modify(~ {
+    
+    df_sub <- .x
+    
+    groups_present <- typo_levels[
+      typo_levels %in% unique(as.character(df_sub$Typologie))
+    ]
+    
+    if (length(groups_present) < 2) {
+      return(data.frame(
+        Typologie = groups_present,
+        Letter = "a"
+      ))
+    }
+    
+    dunn_res <- df_sub %>%
+      dunn_test(
+        Value ~ Typologie,
+        p.adjust.method = "BH"
+      )
+    
+    make_letters_typology(
+      dunn_res = dunn_res,
+      groups_order = groups_present
+    )
+  }) %>%
+  ungroup() %>%
+  mutate(
+    Typologie = factor(
+      Typologie,
+      levels = typo_levels
+    )
+  )
+
+# ---------------------------------------------------------
+# 8) Position verticale des lettres
+# ---------------------------------------------------------
+
+y_pos_clean <- alpha_site %>%
+  group_by(Metric_Label, Grand_Secteur) %>%
+  summarise(
+    y_pos = max(Value, na.rm = TRUE) +
+      diff(range(Value, na.rm = TRUE)) * 0.15,
+    .groups = "drop"
+  )
+
+stats_results <- stats_results %>%
+  left_join(
+    y_pos_clean,
+    by = c("Metric_Label", "Grand_Secteur")
+  )
+
+# ---------------------------------------------------------
+# 9) Graphique final
+# ---------------------------------------------------------
+
+pf <- ggplot(
+  alpha_site,
+  aes(x = Typologie, y = Value, fill = Typologie)
+) +
+  
+  geom_hline(
+    yintercept = 0,
+    color = "grey50",
+    alpha = 0.6
+  ) +
+  
+  geom_violin(
+    trim = FALSE,
+    alpha = 0.6,
+    color = "black",
+    linewidth = 0.3
+  ) +
+  
+  geom_boxplot(
+    width = 0.15,
+    outlier.shape = NA,
+    alpha = 0.8,
+    linewidth = 0.5
+  ) +
+  
+  geom_jitter(
+    aes(color = Typologie),
+    width = 0.15,
+    size = 1.6,
+    alpha = 0.7
+  ) +
+  
+  geom_text(
+    data = stats_results,
+    aes(x = Typologie, y = y_pos, label = Letter),
+    inherit.aes = FALSE,
+    vjust = 0.5,
+    fontface = "bold",
+    size = 3.5,
+    color = "black"
+  ) +
+  
+  facet_grid(
+    Metric_Label ~ Grand_Secteur,
+    scales = "free_y",
+    switch = "y"
+  ) +
+  
+  scale_fill_viridis_d(
+    option = "D",
+    begin = 0.10,
+    end = 0.90
+  ) +
+  
+  scale_color_viridis_d(
+    option = "D",
+    begin = 0.10,
+    end = 0.90
+  ) +
+  
+  labs(
+    title = "Structure fonctionnelle locale des communautés bactériennes",
+    subtitle = "SES FRic et SES FDis selon la typologie hydrologique et le secteur géographique",
+    caption = "Les lettres indiquent les différences significatives entre typologies au sein de chaque secteur (test de Dunn, correction BH, p < 0,05).",
+    x = "Typologie hydrologique",
+    y = NULL
+  ) +
+  
+  theme_minimal(base_size = 12) +
+  theme(
+    strip.background = element_rect(fill = "grey95", color = "grey80"),
+    strip.text = element_text(face = "bold", size = 9),
+    strip.placement = "outside",
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    axis.title.x = element_text(margin = margin(t = 10), face = "italic"),
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14, margin = margin(b = 5)),
+    plot.subtitle = element_text(size = 10, color = "grey30", margin = margin(b = 15)),
+    plot.caption = element_text(size = 8, face = "italic", margin = margin(t = 10)),
+    panel.grid.minor = element_blank(),
+    panel.spacing = unit(1, "lines")
+  )
+
+pf
+
+# ---------------------------------------------------------
+# 10) Sauvegarde
+# ---------------------------------------------------------
+
+ggsave(
+  filename = file.path(out_ind, "Diversite_Fonctionnelle_SES_Memoire2.png"),
+  plot = pf,
+  width = 10,
+  height = 6,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
+```
+
+```{r}
+# =========================================================
+# STRUCTURE PHYLOGÉNÉTIQUE LOCALE
+# SES PD / SES MPD
+# Unité statistique : Site_ID ou échantillon ?
+# Tests : Kruskal-Wallis + Dunn BH
+# Plot : typologies au sein de chaque secteur
+# =========================================================
+
+library(dplyr)
+library(ggplot2)
+library(rstatix)
+library(viridis)
+library(grid)
+
+# ---------------------------------------------------------
+# 1) Définir les métriques à analyser
+# ---------------------------------------------------------
+
+metrics_to_test <- c("SES_PD_PM", "SES_MPD_PM")
+
+metric_labs <- c(
+  "SES_PD_PM"  = "SES PD",
+  "SES_MPD_PM" = "SES MPD"
+)
+
+typo_levels <- c("Eupotamon", "Parapotamon", "Plesiopotamon")
+
+# ---------------------------------------------------------
+# 2) Créer la table à l'échelle Site_ID
+# ---------------------------------------------------------
+# Les pseudo-réplicats sont moyennés par Site_ID.
+
+alpha_site <- alpha_plot %>%
+  filter(Metric %in% metrics_to_test) %>%
+  mutate(
+    Site_ID = paste(Annee, Grand_Secteur, Lone, Site, sep = "_"), # Annee, Grand_Secteur, Lone, Site, sep = "_"
+    Metric_Label = factor(
+      metric_labs[as.character(Metric)],
+      levels = unname(metric_labs)
+    ),
+    Typologie = factor(
+      Typologie,
+      levels = typo_levels
+    ),
+    Grand_Secteur = factor(Grand_Secteur),
+    Site_ID = factor(Site_ID)
+  ) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur, Typologie, Lone, Site_ID) %>%
+  summarise(
+    Value = mean(Value, na.rm = TRUE),
+    n_pseudorep = n(),
+    .groups = "drop"
+  )
+
+# ---------------------------------------------------------
+# 3) Vérifications rapides
+# ---------------------------------------------------------
+
+cat("\nNombre de lignes dans alpha_site :\n")
+print(nrow(alpha_site))
+
+cat("\nNombre de sites par métrique :\n")
+print(table(alpha_site$Metric))
+
+cat("\nNombre de sites par typologie :\n")
+print(table(alpha_site$Typologie, useNA = "ifany"))
+
+cat("\nNombre de sites par secteur :\n")
+print(table(alpha_site$Grand_Secteur, useNA = "ifany"))
+
+cat("\nRépartition Metric x Typologie :\n")
+alpha_site %>%
+  count(Metric, Typologie) %>%
+  print(n = Inf)
+
+cat("\nRépartition Metric x Secteur x Typologie :\n")
+alpha_site %>%
+  count(Metric, Grand_Secteur, Typologie) %>%
+  print(n = Inf)
+
+# ---------------------------------------------------------
+# 4) Tests globaux simples
+# ---------------------------------------------------------
+
+# Effet global de la typologie
+test_typologie_global <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie)) %>%
+  group_by(Metric, Metric_Label) %>%
+  kruskal_test(Value ~ Typologie)
+
+cat("\nTest global : effet de la typologie\n")
+print(test_typologie_global)
+
+# Effet global du secteur
+test_secteur_global <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label) %>%
+  kruskal_test(Value ~ Grand_Secteur)
+
+cat("\nTest global : effet du secteur\n")
+print(test_secteur_global)
+
+# ---------------------------------------------------------
+# 5) Tests cohérents avec le facet plot
+# ---------------------------------------------------------
+# Comparaison des typologies au sein de chaque secteur.
+
+test_typologie_par_secteur <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur) %>%
+  filter(n_distinct(Typologie) >= 2) %>%
+  kruskal_test(Value ~ Typologie)
+
+cat("\nTest typologie au sein de chaque secteur\n")
+print(test_typologie_par_secteur)
+
+posthoc_typologie_par_secteur <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur) %>%
+  filter(n_distinct(Typologie) >= 2) %>%
+  dunn_test(
+    Value ~ Typologie,
+    p.adjust.method = "BH"
+  )
+
+cat("\nPost-hoc Dunn : typologie au sein de chaque secteur\n")
+print(posthoc_typologie_par_secteur)
+
+# ---------------------------------------------------------
+# 6) Fonction pour créer les lettres sans rcompanion
+# ---------------------------------------------------------
+# Fonction adaptée à 2 ou 3 groupes.
+# Les lettres sont construites à partir des p-values ajustées du Dunn test.
+
+make_letters_typology <- function(dunn_res, groups_order) {
+  
+  groups_order <- groups_order[!is.na(groups_order)]
+  n_groups <- length(groups_order)
+  
+  letters_df <- data.frame(
+    Typologie = groups_order,
+    Letter = "a",
+    stringsAsFactors = FALSE
+  )
+  
+  if (n_groups <= 1 || nrow(dunn_res) == 0) {
+    return(letters_df)
+  }
+  
+  get_p <- function(g1, g2) {
+    p_val <- dunn_res %>%
+      filter(
+        (group1 == g1 & group2 == g2) |
+          (group1 == g2 & group2 == g1)
+      ) %>%
+      pull(p.adj)
+    
+    if (length(p_val) == 0) return(NA_real_)
+    p_val[1]
+  }
+  
+  # Cas avec seulement 2 groupes présents
+  if (n_groups == 2) {
+    g1 <- groups_order[1]
+    g2 <- groups_order[2]
+    
+    p12 <- get_p(g1, g2)
+    sig12 <- !is.na(p12) && p12 < 0.05
+    
+    if (sig12) {
+      letters_df$Letter <- c("a", "b")
+    } else {
+      letters_df$Letter <- c("a", "a")
+    }
+    
+    return(letters_df)
+  }
+  
+  # Cas avec 3 groupes présents
+  if (n_groups == 3) {
+    
+    g1 <- groups_order[1]
+    g2 <- groups_order[2]
+    g3 <- groups_order[3]
+    
+    p12 <- get_p(g1, g2)
+    p13 <- get_p(g1, g3)
+    p23 <- get_p(g2, g3)
+    
+    sig12 <- !is.na(p12) && p12 < 0.05
+    sig13 <- !is.na(p13) && p13 < 0.05
+    sig23 <- !is.na(p23) && p23 < 0.05
+    
+    # Aucune différence
+    if (!sig12 && !sig13 && !sig23) {
+      letters_df$Letter <- c("a", "a", "a")
+    }
+    
+    # Trois groupes différents
+    if (sig12 && sig13 && sig23) {
+      letters_df$Letter <- c("a", "b", "c")
+    }
+    
+    # g1 différent de g2 et g3 ; g2 = g3
+    if (sig12 && sig13 && !sig23) {
+      letters_df$Letter <- c("a", "b", "b")
+    }
+    
+    # g2 différent de g1 et g3 ; g1 = g3
+    if (sig12 && !sig13 && sig23) {
+      letters_df$Letter <- c("a", "b", "a")
+    }
+    
+    # g3 différent de g1 et g2 ; g1 = g2
+    if (!sig12 && sig13 && sig23) {
+      letters_df$Letter <- c("a", "a", "b")
+    }
+    
+    # Seule différence g1-g2
+    if (sig12 && !sig13 && !sig23) {
+      letters_df$Letter <- c("a", "b", "ab")
+    }
+    
+    # Seule différence g1-g3
+    if (!sig12 && sig13 && !sig23) {
+      letters_df$Letter <- c("a", "ab", "b")
+    }
+    
+    # Seule différence g2-g3
+    if (!sig12 && !sig13 && sig23) {
+      letters_df$Letter <- c("ab", "a", "b")
+    }
+    
+    return(letters_df)
+  }
+  
+  return(letters_df)
+}
+
+# ---------------------------------------------------------
+# 7) Création des lettres de significativité
+# ---------------------------------------------------------
+
+stats_results <- alpha_site %>%
+  filter(!is.na(Value), !is.na(Typologie), !is.na(Grand_Secteur)) %>%
+  group_by(Metric, Metric_Label, Grand_Secteur) %>%
+  group_modify(~ {
+    
+    df_sub <- .x
+    
+    groups_present <- typo_levels[
+      typo_levels %in% unique(as.character(df_sub$Typologie))
+    ]
+    
+    if (length(groups_present) < 2) {
+      return(data.frame(
+        Typologie = groups_present,
+        Letter = "a"
+      ))
+    }
+    
+    dunn_res <- df_sub %>%
+      dunn_test(
+        Value ~ Typologie,
+        p.adjust.method = "BH"
+      )
+    
+    make_letters_typology(
+      dunn_res = dunn_res,
+      groups_order = groups_present
+    )
+  }) %>%
+  ungroup() %>%
+  mutate(
+    Typologie = factor(
+      Typologie,
+      levels = typo_levels
+    )
+  )
+
+# ---------------------------------------------------------
+# 8) Position verticale des lettres
+# ---------------------------------------------------------
+
+y_pos_clean <- alpha_site %>%
+  group_by(Metric_Label, Grand_Secteur) %>%
+  summarise(
+    y_pos = max(Value, na.rm = TRUE) +
+      diff(range(Value, na.rm = TRUE)) * 0.15,
+    .groups = "drop"
+  )
+
+stats_results <- stats_results %>%
+  left_join(
+    y_pos_clean,
+    by = c("Metric_Label", "Grand_Secteur")
+  )
+
+# ---------------------------------------------------------
+# 9) Graphique final
+# ---------------------------------------------------------
+
+pf <- ggplot(
+  alpha_site,
+  aes(x = Typologie, y = Value, fill = Typologie)
+) +
+  
+  geom_hline(
+    yintercept = 0,
+    color = "grey50",
+    alpha = 0.6
+  ) +
+  
+  geom_violin(
+    trim = FALSE,
+    alpha = 0.6,
+    color = "black",
+    linewidth = 0.3
+  ) +
+  
+  geom_boxplot(
+    width = 0.15,
+    outlier.shape = NA,
+    alpha = 0.8,
+    linewidth = 0.5
+  ) +
+  
+  geom_jitter(
+    aes(color = Typologie),
+    width = 0.15,
+    size = 1.6,
+    alpha = 0.7
+  ) +
+  
+  geom_text(
+    data = stats_results,
+    aes(x = Typologie, y = y_pos, label = Letter),
+    inherit.aes = FALSE,
+    vjust = 0.5,
+    fontface = "bold",
+    size = 3.5,
+    color = "black"
+  ) +
+  
+  facet_grid(
+    Metric_Label ~ Grand_Secteur,
+    scales = "free_y",
+    switch = "y"
+  ) +
+  
+  scale_fill_viridis_d(
+    option = "D",
+    begin = 0.10,
+    end = 0.90
+  ) +
+  
+  scale_color_viridis_d(
+    option = "D",
+    begin = 0.10,
+    end = 0.90
+  ) +
+  
+  labs(
+    title = "Structure phylogénétique locale des communautés procaryote",
+    subtitle = "SES PD et SES MPD selon la typologie hydrologique et le secteur géographique",
+    caption = "Les lettres indiquent les différences significatives entre typologies au sein de chaque secteur (test de Dunn, correction BH, p < 0,05).",
+    x = "Typologie hydrologique",
+    y = NULL
+  ) +
+  
+  theme_minimal(base_size = 12) +
+  theme(
+    strip.background = element_rect(fill = "grey95", color = "grey80"),
+    strip.text = element_text(face = "bold", size = 9),
+    strip.placement = "outside",
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    axis.title.x = element_text(margin = margin(t = 10), face = "italic"),
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14, margin = margin(b = 5)),
+    plot.subtitle = element_text(size = 10, color = "grey30", margin = margin(b = 15)),
+    plot.caption = element_text(size = 8, face = "italic", margin = margin(t = 10)),
+    panel.grid.minor = element_blank(),
+    panel.spacing = unit(1, "lines")
+  )
+
+pf
+
+# ---------------------------------------------------------
+# 10) Sauvegarde
+# ---------------------------------------------------------
+
+ggsave(
+  filename = file.path(out_ind, "Diversite_Phylogenetique_SES_PM_Memoire2.png"),
+  plot = pf,
+  width = 10,
+  height = 6,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
+```
+
+## 6. Différences statistiques
+
+#### Taxonomique
+
+```{r}
+# =========================================================
+# PLOT - RICHESSE OBSERVEE ET DIVERSITE ORDRE 1
+# =========================================================
+
+library(dplyr)
+library(ggplot2)
+library(viridis)
+library(ggpubr)
+
+# ---------------------------------------------------------
+# Données
+# /!\ Vérifiez bien les noms de vos métriques ci-dessous. 
+# Si c'est en français dans votre tableau, mettez c("Richesse observée", "Diversité d'ordre 1")
+# ---------------------------------------------------------
+mes_metriques <- c("Observed", "Shannon_Exp") 
+
+df_metrics <- alpha_plot %>%
+  filter(Metric %in% mes_metriques) %>%
+  mutate(
+    Typologie = factor(
+      Typologie,
+      levels = c("Eupotamon", "Parapotamon", "Plesiopotamon")
+    ),
+    Secteur = factor(Secteur),
+    Annee = factor(Annee),
+    # On force l'ordre des facettes : Richesse d'abord, Ordre 1 ensuite
+    Metric = factor(Metric, levels = mes_metriques) 
+  )
+
+# ---------------------------------------------------------
+# Palette
+# ---------------------------------------------------------
+
+pal_typo <- viridis(
+  3,
+  option = "D",
+  begin = 0.1,
+  end = 0.9
+)
+
+# ---------------------------------------------------------
+# 1) Métriques par typologie
+# ---------------------------------------------------------
+
+p_typo <- ggplot(
+  df_metrics %>% filter(Annee == "2025"),
+  aes(x = Typologie, y = Value, fill = Typologie)
+) +
+  geom_violin(alpha = 0.7, trim = FALSE) +
+  geom_boxplot(width = 0.15, outlier.shape = NA, alpha = 0.9) +
+  geom_jitter(width = 0.12, size = 1.8, alpha = 0.7) +
+  
+  # NOUVEAU : Séparation par métrique avec échelle libre
+  facet_wrap(~ Metric, scales = "free_y") +
+  
+  scale_fill_manual(values = pal_typo) +
+  labs(
+    title = "Diversité Alpha selon la typologie",
+    x = "Typologie",
+    y = "Valeur de l'indice"
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold"),
+    strip.background = element_rect(fill = "grey90"),
+    strip.text = element_text(face = "bold", size = 12)
+  )
+
+print(p_typo)
+
+# ---------------------------------------------------------
+# 2) Métriques par secteur
+# ---------------------------------------------------------
+
+p_sector <- ggplot(
+  df_metrics %>% filter(Annee == "2025"),
+  aes(x = Secteur, y = Value, fill = Secteur)
+) +
+  geom_violin(alpha = 0.7, trim = FALSE) +
+  geom_boxplot(width = 0.15, outlier.shape = NA, alpha = 0.9) +
+  geom_jitter(width = 0.12, size = 1.8, alpha = 0.7) +
+  
+  # NOUVEAU : Séparation par métrique avec échelle libre
+  facet_wrap(~ Metric, scales = "free_y") +
+  
+  scale_fill_viridis_d(option = "D") +
+  labs(
+    title = "Diversité Alpha selon le secteur",
+    x = "Secteur",
+    y = "Valeur de l'indice"
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold"),
+    strip.background = element_rect(fill = "grey90"),
+    strip.text = element_text(face = "bold", size = 12),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+print(p_sector)
+
+# ---------------------------------------------------------
+# 3) Métriques : typologie dans chaque secteur
+# ---------------------------------------------------------
+
+p_facet <- ggplot(
+  df_metrics %>% filter(Annee == "2025"),
+  aes(x = Typologie, y = Value, fill = Typologie)
+) +
+  geom_violin(alpha = 0.7, trim = FALSE) +
+  geom_boxplot(width = 0.15, outlier.shape = NA) +
+  geom_jitter(width = 0.1, size = 1.5, alpha = 0.6) +
+  
+  # NOUVEAU : Grille croisée Métrique (lignes) x Secteur (colonnes)
+  facet_grid(Metric ~ Secteur, scales = "free_y") +
+  
+  scale_fill_manual(values = pal_typo) +
+  labs(
+    title = "Diversité Alpha : Typologie par secteur",
+    x = "Typologie",
+    y = "Valeur de l'indice"
+  ) +
+  theme_classic(base_size = 13) +
+  theme(
+    legend.position = "bottom",
+    strip.background = element_rect(fill = "grey90"),
+    strip.text = element_text(face = "bold"),
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_blank(), # On cache le texte X pour alléger, la légende fait le job
+    axis.ticks.x = element_blank()
+  )
+
+print(p_facet)
+
+
+# ---------------------------------------------------------
+# Sauvegarde (noms mis à jour)
+# ---------------------------------------------------------
+
+ggsave(file.path(out_ind, "Diversite_Alpha_typologie.png"), p_typo, width = 8, height = 5, dpi = 300)
+ggsave(file.path(out_ind, "Diversite_Alpha_secteur.png"), p_sector, width = 8, height = 5, dpi = 300)
+ggsave(file.path(out_ind, "Diversite_Alpha_typologie_par_secteur.png"), p_facet, width = 10, height = 7, dpi = 300)
+
+# =========================================================
+# 9) ANALYSES STATISTIQUES SIMPLES - ALPHA TAXONOMIQUE
+# Observed + Shannon_Exp
+# 2025 uniquement
+# =========================================================
+
+library(rstatix)
+library(readr)
+library(dplyr)
+
+# ---------------------------------------------------------
+# 1) Paramètres
+# ---------------------------------------------------------
+
+year_focus <- "2025"
+
+# ---------------------------------------------------------
+# 2) Préparation des données
+# ---------------------------------------------------------
+
+alpha_2025 <- df_metrics %>%
+  filter(Annee == year_focus) %>%
+  mutate(
+    Annee = as.factor(Annee),
+    Secteur = as.factor(Secteur),
+    Typologie = as.factor(Typologie),
+    Lone = as.factor(Lone),
+    Site = as.factor(Site),
+    Metric = as.factor(Metric)
+  ) %>%
+  filter(
+    !is.na(Value),
+    !is.na(Secteur),
+    !is.na(Typologie)
+  ) %>%
+  droplevels()
+
+cat("\nNombre d'observations par métrique en 2025 :\n")
+print(alpha_2025 %>% count(Metric))
+
+cat("\nNombre d'observations par métrique et secteur :\n")
+print(alpha_2025 %>% count(Metric, Secteur))
+
+cat("\nNombre d'observations par métrique et typologie :\n")
+print(alpha_2025 %>% count(Metric, Typologie))
+
+# ---------------------------------------------------------
+# 3) Fonction robuste : Kruskal + Dunn
+# ---------------------------------------------------------
+
+run_simple_stats <- function(data, group_var, test_name) {
+  
+  data_ok <- data %>%
+    group_by(Metric) %>%
+    filter(n_distinct(.data[[group_var]]) >= 2) %>%
+    ungroup()
+  
+  if (nrow(data_ok) == 0) {
+    warning("Aucun test possible pour : ", test_name)
+    return(list(global = tibble(), posthoc = tibble()))
+  }
+  
+  global_test <- data_ok %>%
+    group_by(Metric) %>%
+    kruskal_test(as.formula(paste("Value ~", group_var))) %>%
+    mutate(Test = test_name, .before = 1)
+  
+  posthoc_test <- data_ok %>%
+    group_by(Metric) %>%
+    filter(n_distinct(.data[[group_var]]) >= 3) %>%
+    dunn_test(
+      as.formula(paste("Value ~", group_var)),
+      p.adjust.method = "BH"
+    ) %>%
+    mutate(Test = test_name, .before = 1)
+  
+  list(global = global_test, posthoc = posthoc_test)
+}
+
+# ---------------------------------------------------------
+# 4) Tests statistiques sur 2025 uniquement
+# ---------------------------------------------------------
+
+stats_secteur <- run_simple_stats(
+  alpha_2025,
+  "Secteur",
+  "Effet_Secteur_2025"
+)
+
+stats_typologie <- run_simple_stats(
+  alpha_2025,
+  "Typologie",
+  "Effet_Typologie_2025"
+)
+
+# ---------------------------------------------------------
+# 5) Effet de la typologie dans chaque secteur
+# ---------------------------------------------------------
+
+stats_typologie_par_secteur_global <- alpha_2025 %>%
+  group_by(Secteur, Metric) %>%
+  filter(n_distinct(Typologie) >= 2) %>%
+  kruskal_test(Value ~ Typologie) %>%
+  mutate(Test = "Effet_Typologie_par_Secteur_2025", .before = 1)
+
+stats_typologie_par_secteur_posthoc <- alpha_2025 %>%
+  group_by(Secteur, Metric) %>%
+  filter(n_distinct(Typologie) >= 3) %>%
+  dunn_test(Value ~ Typologie, p.adjust.method = "BH") %>%
+  mutate(Test = "Effet_Typologie_par_Secteur_2025", .before = 1)
+
+# ---------------------------------------------------------
+# 6) Assemblage des résultats
+# ---------------------------------------------------------
+
+res_global <- bind_rows(
+  stats_secteur$global,
+  stats_typologie$global,
+  stats_typologie_par_secteur_global
+)
+
+res_posthoc <- bind_rows(
+  stats_secteur$posthoc,
+  stats_typologie$posthoc,
+  stats_typologie_par_secteur_posthoc
+)
+
+# ---------------------------------------------------------
+# 7) Export
+# ---------------------------------------------------------
+
+write_csv(
+  res_global,
+  file.path(out_ind, "STAT_alpha_taxo_tests_globaux_Observed_ShannonExp_2025.csv")
+)
+
+write_csv(
+  res_posthoc,
+  file.path(out_ind, "STAT_alpha_taxo_posthoc_Observed_ShannonExp_2025.csv")
+)
+
+# ---------------------------------------------------------
+# 8) Résumé console
+# ---------------------------------------------------------
+
+cat("\n==============================\n")
+cat("ANALYSES TAXONOMIQUES TERMINEES : Observed & Shannon_Exp - 2025\n")
+cat("==============================\n\n")
+
+cat("Tests globaux :\n")
+print(res_global)
+
+cat("\nTests post-hoc :\n")
+print(res_posthoc)
+
+cat("\nVérification des métriques dans res_global :\n")
+print(res_global %>% count(Metric))
+
+cat("\nVérification des métriques dans res_posthoc :\n")
+print(res_posthoc %>% count(Metric))
+
+cat("\nRésultats exportés dans :", out_ind, "\n")
+
+# Pour les valeurs de richesse brute
+alpha_2025 %>% filter(Metric == "Observed") %>% group_by(Secteur) %>% summarise(Moy = mean(Value), SD = sd(Value))
+
+# Pour les valeurs d'ordre 1
+alpha_2025 %>% filter(Metric == "Shannon_Exp") %>% group_by(Secteur) %>% summarise(Moy = mean(Value), SD = sd(Value))
+```
+
+#### Phogénétique
+
+## 7. Lien Taxo-Phylo-Fonctio
+
+```{r}
+# =========================================================
+# 7. LIEN TAXO - PHYLO - FONCTIO
+# Richesse taxonomique, diversité phylogénétique
+# et diversité fonctionnelle normalisées par la richesse
+# =========================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(purrr)
+  library(readr)
+})
+
+# ---------------------------------------------------------
+# 1) Table de travail
+# ---------------------------------------------------------
+
+df_link <- alpha_div_all %>%
+  dplyr::select(
+    Sample_ID,
+    Richesse_ASV,
+    Faith_PD,
+    FRic,
+    FDis,
+    RaoQ,
+    Simpson
+  ) %>%
+  na.omit() %>%
+  mutate(
+    Faith_PD_norm = Faith_PD / Richesse_ASV,
+    FRic_norm     = FRic / Richesse_ASV,
+    FDis_norm     = FDis / Richesse_ASV,
+    RaoQ_norm     = RaoQ / Richesse_ASV,
+    Rao_Simpson = RaoQ / Simpson
+  )
+
+cat("Nombre d'échantillons retenus :", nrow(df_link), "\n")
+print(summary(df_link))
+
+write.csv(
+  df_link,
+  file = file.path(out_lin, "table_liens_taxo_phylo_fonctio_normalisee.csv"),
+  row.names = FALSE
+)
+
+# ---------------------------------------------------------
+# 2) Fonction corrélation Spearman propre
+# ---------------------------------------------------------
+
+run_spearman <- function(data, x, y) {
+  
+  test <- cor.test(
+    data[[x]],
+    data[[y]],
+    method = "spearman",
+    exact = FALSE
+  )
+  
+  data.frame(
+    x = x,
+    y = y,
+    rho = round(unname(test$estimate), 3),
+    p_value = signif(test$p.value, 3),
+    n = sum(complete.cases(data[, c(x, y)]))
+  )
+}
+
+# ---------------------------------------------------------
+# 3) Corrélations globales brutes
+# ---------------------------------------------------------
+
+vars_raw <- c("Richesse_ASV", "Faith_PD", "FRic", "FDis", "RaoQ")
+
+cor_mat_raw <- df_link %>%
+  dplyr::select(all_of(vars_raw)) %>%
+  cor(method = "spearman", use = "pairwise.complete.obs")
+
+print(cor_mat_raw)
+
+write.csv(
+  cor_mat_raw,
+  file = file.path(out_lin, "correlation_matrix_brute_spearman.csv"),
+  row.names = TRUE
+)
+
+# ---------------------------------------------------------
+# 4) Corrélations globales normalisées
+# ---------------------------------------------------------
+
+vars_norm <- c("Richesse_ASV", "Faith_PD_norm", "FRic_norm", "FDis_norm", "RaoQ_norm")
+
+cor_mat_norm <- df_link %>%
+  dplyr::select(all_of(vars_norm)) %>%
+  cor(method = "spearman", use = "pairwise.complete.obs")
+
+print(cor_mat_norm)
+
+write.csv(
+  cor_mat_norm,
+  file = file.path(out_lin, "correlation_matrix_normalisee_spearman.csv"),
+  row.names = TRUE
+)
+
+# ---------------------------------------------------------
+# 5) Résumé des corrélations utiles
+# ---------------------------------------------------------
+
+comparisons <- tribble(
+  ~x, ~y, ~Type,
+  "Richesse_ASV", "Faith_PD",      "brut",
+  "Richesse_ASV", "FRic",          "brut",
+  "Richesse_ASV", "FDis",          "brut",
+  "Richesse_ASV", "RaoQ",          "brut",
+  "Richesse_ASV", "Faith_PD_norm", "normalise_richesse",
+  "Richesse_ASV", "FRic_norm",     "normalise_richesse",
+  "Richesse_ASV", "FDis_norm",     "normalise_richesse",
+  "Richesse_ASV", "RaoQ_norm",     "normalise_richesse",
+  "Faith_PD_norm", "FRic_norm",    "lien_phylo_fonctio_normalise",
+  "Faith_PD_norm", "FDis_norm",    "lien_phylo_fonctio_normalise",
+  "Faith_PD_norm", "RaoQ_norm",    "lien_phylo_fonctio_normalise"
+)
+
+res_cor <- comparisons %>%
+  pmap_dfr(function(x, y, Type) {
+    run_spearman(df_link, x, y) %>%
+      mutate(Type = Type)
+  }) %>%
+  mutate(
+    Comparaison = paste(x, "vs", y)
+  ) %>%
+  dplyr::select(Type, Comparaison, x, y, rho, p_value, n)
+
+print(res_cor)
+
+write.csv(
+  res_cor,
+  file = file.path(out_lin, "resume_correlations_taxo_phylo_fonctio.csv"),
+  row.names = FALSE
+)
+
+# ---------------------------------------------------------
+# 6) Fonction graphique simple
+# ---------------------------------------------------------
+
+plot_link <- function(data, x, y, type_plot, out_dir) {
+  
+  test <- cor.test(
+    data[[x]],
+    data[[y]],
+    method = "spearman",
+    exact = FALSE
+  )
+  
+  lab <- paste0(
+    "rho = ", round(unname(test$estimate), 3),
+    "\np = ", format.pval(test$p.value, digits = 3, eps = 1e-16)
+  )
+  
+  p <- ggplot(data, aes(x = .data[[x]], y = .data[[y]])) +
+    geom_point(size = 2, alpha = 0.8) +
+    geom_smooth(method = "lm", se = TRUE) +
+    annotate(
+      "text",
+      x = Inf, y = Inf,
+      label = lab,
+      hjust = 1.1, vjust = 1.2,
+      size = 4
+    ) +
+    theme_bw(base_size = 13) +
+    labs(
+      title = paste(x, "vs", y),
+      subtitle = type_plot,
+      x = x,
+      y = y
+    )
+  
+  print(p)
+  
+  ggsave(
+    filename = file.path(out_dir, paste0("plot_", x, "_vs_", y, ".png")),
+    plot = p,
+    width = 7,
+    height = 5,
+    dpi = 300
+  )
+  
+  return(p)
+}
+
+# ---------------------------------------------------------
+# 7) Graphiques essentiels
+# ---------------------------------------------------------
+
+plots_to_make <- res_cor%>%
+  filter(Type != "brut")
+
+plots_list <- pmap(
+  plots_to_make,
+  function(Type, Comparaison, x, y, rho, p_value, n) {
+    plot_link(
+      data = df_link,
+      x = x,
+      y = y,
+      type_plot = Type,
+      out_dir = out_lin
+    )
+  }
+)
+
+# ---------------------------------------------------------
+# 8) Message final
+# ---------------------------------------------------------
+
+cat("\nAnalyse terminée.\n")
+cat("Résultats exportés dans :", out_lin, "\n")
+```
+
+```{r}
+plots_fonc_norm <- list(
+  FRic_norm = p_FRic_norm,
+  FDiv_norm = p_FDiv_norm,
+  FEve_norm = p_FEve_norm,
+  FDis_norm = p_FDis_norm,
+  RaoQ_norm = p_RaoQ_norm
+)
+
+for (name in names(plots_fonc_norm)) {
+  ggsave(
+    filename = file.path(out_ind, paste0("Alpha_", name, ".png")),
+    plot = plots_fonc_norm[[name]],
+    width = 8,
+    height = 6,
+    dpi = 300
+  )
+}
+```
